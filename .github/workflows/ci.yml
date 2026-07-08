@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Lint / Typecheck / Node tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm exec eslint .
+      - run: pnpm exec prettier --check .
+      - run: pnpm -r --if-present run typecheck
+      - run: pnpm -r --if-present run test
+
+  contract:
+    name: Contract fmt / clippy / test (wasm32v1-none)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ubuntu-latest ships a system linker already — this workflow does not
+      # need the Windows GNU-vs-MSVC toolchain dance documented in
+      # CONTRIBUTING.md, that's a local-dev-on-Windows concern only.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt check
+        run: cargo fmt --check
+
+      - name: clippy (wasm release)
+        run: cargo clippy --target wasm32v1-none --release --locked -- -D warnings
+
+      - name: clippy (host + testutils)
+        run: cargo clippy --all-targets --features testutils --locked -- -D warnings
+
+      # --locked is required: Cargo.lock deliberately pins ed25519-dalek to
+      # 2.2.0 (see CONTRIBUTING.md) — letting CI re-resolve would silently
+      # reintroduce a known rand_core trait-mismatch build failure.
+      - name: test
+        run: cargo test --features testutils --locked
+
+      - name: build wasm
+        run: cargo build --target wasm32v1-none --release --locked
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm audit
+        run: pnpm audit --audit-level=high
+        continue-on-error: true # advisory until VK-39 wires up a hard gate
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit
+
+  deploy-contract-testnet:
+    name: Deploy contract to Testnet
+    needs: [node, contract, dependency-audit]
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build wasm
+        run: cargo build --target wasm32v1-none --release --locked
+
+      # Deploy scripts land in VK-10 (contract deploy scripts + config).
+      # Placeholder so this job stays green and the pipeline shape is
+      # already correct — swap this step for the real `stellar contract
+      # deploy` invocation once VK-10 ships.
+      - name: deploy (placeholder — VK-10 not yet implemented)
+        run: echo "VK-10 - contract deploy scripts not yet implemented"
