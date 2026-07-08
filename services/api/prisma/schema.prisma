@@ -202,6 +202,11 @@ model EscrowEvent {
   ledger           BigInt
   createdAt        DateTime        @default(now()) @map("created_at")
 
+  // Indexer (VK-21) idempotency key: each contract call emits exactly one
+  // event of a given type per tx in this contract (no batched/repeated
+  // same-type events within a single call), so (txHash, eventType) is safe
+  // to use as an ON CONFLICT DO NOTHING target for restart-safe polling.
+  @@unique([txHash, eventType], name: "escrow_events_tx_event_unique")
   @@index([txHash])
   @@index([tournamentId])
   @@map("escrow_events")
