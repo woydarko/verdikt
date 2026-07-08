@@ -147,7 +147,7 @@ model Participant {
 model Match {
   id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tournamentId      String      @map("tournament_id") @db.Uuid
-  tournament        Tournament  @relation(fields: [tournamentId], references: [id])
+  tournament        Tournament  @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
   round             Int
   slot              Int
   participantAId    String?     @map("participant_a_id") @db.Uuid
