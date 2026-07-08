@@ -10,6 +10,8 @@
   "scripts": {
     "dev": "echo \"VK-12: Fastify server not yet implemented\" && exit 0",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
@@ -18,10 +20,13 @@
   },
   "dependencies": {
     "@prisma/client": "^6.1.0",
+    "@stellar/stellar-sdk": "^16.0.1",
     "@verdikt/shared": "workspace:*"
   },
   "devDependencies": {
+    "@types/node": "^22.10.2",
     "prisma": "^6.1.0",
-    "tsx": "^4.19.2"
+    "tsx": "^4.19.2",
+    "vitest": "^2.1.8"
   }
 }
