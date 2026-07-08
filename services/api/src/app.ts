@@ -1,20 +1,27 @@
 import { PrismaClient } from "@prisma/client";
 import rateLimit from "@fastify/rate-limit";
+import { createSorobanServer, loadStellarConfig } from "./stellar/config.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import Redis from "ioredis";
 import { loadAuthConfig } from "./auth/config.js";
 import { registerAuthRoutes } from "./auth/routes.js";
+import { loadPlatformConfig } from "./tournaments/platformConfig.js";
+import { registerTournamentsRoutes } from "./tournaments/routes.js";
+import { registerParticipantsRoutes } from "./participants/routes.js";
 
 export interface AppDeps {
   redis?: Redis;
   prisma?: PrismaClient;
 }
 
-/** Builds the Fastify app (PRD Section 7: REST API at /api/v1). Routes beyond /auth land here as later tickets (VK-12+) add them. */
+/** Builds the Fastify app (PRD Section 7: REST API at /api/v1). Routes beyond auth/tournaments land here as later tickets add them. */
 export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   const config = loadAuthConfig();
+  const stellarConfig = loadStellarConfig();
+  const platformConfig = loadPlatformConfig();
   const redis = deps.redis ?? new Redis(config.redisUrl);
   const prisma = deps.prisma ?? new PrismaClient();
+  const server = createSorobanServer(stellarConfig);
 
   const app = Fastify({ logger: true });
 
@@ -26,6 +33,21 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   app.register(
     async (instance) => {
       registerAuthRoutes(instance, { config, redis, prisma });
+      registerTournamentsRoutes(instance, {
+        prisma,
+        server,
+        stellarConfig,
+        platformConfig,
+        authConfig: config,
+        redis,
+      });
+      registerParticipantsRoutes(instance, {
+        prisma,
+        server,
+        stellarConfig,
+        authConfig: config,
+        redis,
+      });
     },
     { prefix: "/api/v1" },
   );
