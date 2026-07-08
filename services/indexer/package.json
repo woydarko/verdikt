@@ -1,0 +1,14 @@
+{
+  "name": "@verdikt/indexer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "dev": "echo \"VK-21: Indexer worker not yet implemented\" && exit 0",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@verdikt/shared": "workspace:*"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@verdikt/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "echo \"VK-24: Vite app not yet scaffolded\" && exit 0",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@verdikt/shared": "workspace:*"
+  }
+}

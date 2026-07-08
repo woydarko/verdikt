@@ -1,0 +1,8 @@
+dist
+build
+target
+node_modules
+pnpm-lock.yaml
+.turbo
+**/test_snapshots/**
+*.md
