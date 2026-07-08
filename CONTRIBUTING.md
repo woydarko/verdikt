@@ -92,6 +92,36 @@ state-changing function has a happy-path test, every rejection-branch test,
 and real-token-balance assertions rather than only internal-counter checks.
 Don't re-attempt this on a Windows/GNU dev box — it's a known dead end here.
 
+## Deploying the escrow contract (Testnet)
+
+MVP uses immutable per-tournament escrow instances (PRD Section 8.5), not a
+shared factory contract — so "deploying" happens in two steps:
+
+```bash
+# 1. Build + upload the WASM once (or whenever the contract code changes).
+#    Records the resulting wasm hash + network config in deployments/<network>.json.
+scripts/deploy-contract.sh testnet vk-admin
+
+# 2. Instantiate one new instance per tournament from that wasm hash, then
+#    call init() on it. This is what VK-12 (Tournaments API) does
+#    programmatically via the JS SDK; the script is for manual testing/demo
+#    seeding (VK-40) without the API running.
+scripts/deploy-instance.sh testnet vk-admin \
+  <admin-address> <organizer-address> <asset-contract-id> \
+  '[70,20,10]' <committed-amount-stroops> <platform-fee-bps> <fee-recipient-address>
+```
+
+`stellar keys generate <alias> --network testnet --fund` creates and funds a
+Testnet identity via Friendbot. `stellar contract id asset --asset native
+--network testnet` returns the native XLM asset's Soroban contract ID, useful
+as the `asset` parameter for a quick manual test.
+
+`deployments/testnet.json` records real deployment history (wasm hash,
+upload tx, and any demo instance IDs + transaction hashes) — it's committed
+on purpose, same reasoning as `Cargo.lock`: this is Testnet only, no real
+value at stake, and having the actual deployed contract IDs and tx hashes in
+the repo is more useful than not.
+
 ## Verifying a clean setup
 
 ```bash
