@@ -4,6 +4,7 @@ import {
   Transaction,
   Contract,
   Address,
+  Keypair,
   nativeToScVal,
   scValToNative,
   BASE_FEE,
@@ -141,6 +142,26 @@ export function validateSignedTx(signedXdr: string, expected: ExpectedInvocation
   }
 
   return tx;
+}
+
+/**
+ * For calls the backend itself must authorize (contract admin actions:
+ * deploy, init, lock, set_winners, mark_distributable — all
+ * `admin.require_auth()` in the contract, per PRD 8.2's actor column, never
+ * the organizer's own signature) — signs server-side with the platform's
+ * own key and submits directly, skipping the build-unsigned/return-to-
+ * client/re-validate round trip that exists specifically to guard against a
+ * tampered *client*. There is no client in this path.
+ */
+export async function signAndSubmit(
+  server: rpc.Server,
+  unsignedXdr: string,
+  networkPassphrase: string,
+  signer: Keypair,
+): Promise<SubmitResult> {
+  const tx = TransactionBuilder.fromXDR(unsignedXdr, networkPassphrase) as Transaction;
+  tx.sign(signer);
+  return submitAndConfirm(server, tx);
 }
 
 export interface SubmitResult {

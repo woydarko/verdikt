@@ -98,6 +98,14 @@ model Tournament {
   maxParticipants   Int              @map("max_participants")
   prizeModel        PrizeModel       @map("prize_model")
   entryFeeAmount    Decimal?         @map("entry_fee_amount") @db.Decimal(20, 7)
+  // The declared prize-pot target passed as init()'s committed_amount (VK-12).
+  // Not in PRD 7.2's literal POST /tournaments request field list — that list
+  // omits any pot-size field for ORGANIZER_FUNDED tournaments entirely, which
+  // would leave PRD 3.2's "escrow holds at least the committed prize amount"
+  // invariant unenforceable for that prize model. Required for both prize
+  // models; for ENTRY_FEE the server validates it equals entryFeeAmount *
+  // maxParticipants and rejects the request otherwise.
+  committedAmount   Decimal          @map("committed_amount") @db.Decimal(20, 7)
   assetCode         String           @map("asset_code") @db.VarChar(12)
   prizeSplits       Json             @map("prize_splits")
   escrowContractId  String?          @map("escrow_contract_id") @db.VarChar(56)

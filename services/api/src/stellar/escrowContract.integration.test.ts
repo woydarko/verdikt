@@ -36,6 +36,11 @@ const WASM_HASH = "56e5a251a3134782dc5df4fc4c4a4e9fe9e62c96535c747d1d8b6eb327f3c
 const NATIVE_ASSET = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
 function deployFreshInstance(): string {
+  // --network testnet (the named alias) stopped resolving its passphrase on
+  // stellar CLI 25.1.0 ("rpc-url is used but network passphrase is
+  // missing") even though `stellar network ls -l` shows the alias
+  // configured correctly — passing --rpc-url/--network-passphrase
+  // explicitly works around it.
   const output = execFileSync(
     "stellar",
     [
@@ -45,8 +50,10 @@ function deployFreshInstance(): string {
       WASM_HASH,
       "--source",
       "vk-admin",
-      "--network",
-      "testnet",
+      "--rpc-url",
+      "https://soroban-testnet.stellar.org",
+      "--network-passphrase",
+      "Test SDF Network ; September 2015",
     ],
     { encoding: "utf-8" },
   );

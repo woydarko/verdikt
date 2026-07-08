@@ -5,7 +5,10 @@ import {
   BASE_FEE,
   nativeToScVal,
   scValToNative,
+  Operation,
+  Address,
 } from "@stellar/stellar-sdk";
+import { randomBytes } from "node:crypto";
 import type { StellarConfig } from "./config.js";
 import { buildInvokeTx, scAddress, scI128, scU32, scVecAddress, scVecU32 } from "./txService.js";
 
@@ -18,6 +21,48 @@ import { buildInvokeTx, scAddress, scI128, scU32, scVecAddress, scVecU32 } from 
  * fix), and refund()/claim_refund() are two separate calls (VK-8's
  * pull-based redesign), not a single batch refund().
  */
+
+/**
+ * Builds an unsigned tx that deploys a fresh TournamentEscrow instance from
+ * the already-uploaded wasm hash (see deployments/testnet.json /
+ * ESCROW_WASM_HASH) — PRD 8.5's "immutable per-tournament instance" pattern.
+ * The contract has no Soroban `#[constructor]`; init() is a separate,
+ * ordinary call that must follow in its own transaction (mirrors
+ * scripts/deploy-instance.sh's two-step deploy-then-invoke flow). The
+ * deployer/admin is a backend-only action (PRD 8.2 actor column: "deployer/
+ * factory"), never something the organizer signs.
+ */
+export async function buildCreateContractTx(
+  config: StellarConfig,
+  server: rpc.Server,
+  params: { deployerPublicKey: string; wasmHash: Buffer },
+): Promise<string> {
+  const account = await server.getAccount(params.deployerPublicKey);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: config.networkPassphrase,
+  })
+    .addOperation(
+      Operation.createCustomContract({
+        address: new Address(params.deployerPublicKey),
+        wasmHash: params.wasmHash,
+        salt: randomBytes(32),
+      }),
+    )
+    .setTimeout(120)
+    .build();
+
+  const prepared = await server.prepareTransaction(tx);
+  return prepared.toXDR();
+}
+
+/** Extracts the new contract's address from a createCustomContract call's on-chain return value. */
+export function contractIdFromCreateResult(returnValue: unknown): string {
+  if (typeof returnValue !== "string" || !returnValue.startsWith("C")) {
+    throw new Error(`unexpected createCustomContract return value: ${JSON.stringify(returnValue)}`);
+  }
+  return returnValue;
+}
 
 export async function buildInitTx(
   config: StellarConfig,

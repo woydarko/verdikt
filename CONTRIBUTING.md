@@ -122,6 +122,19 @@ on purpose, same reasoning as `Cargo.lock`: this is Testnet only, no real
 value at stake, and having the actual deployed contract IDs and tx hashes in
 the repo is more useful than not.
 
+## Stellar CLI `--network <alias>` may stop resolving its passphrase after an update
+
+On stellar CLI 25.1.0, `stellar contract deploy --network testnet` started
+failing with `rpc-url is used but network passphrase is missing, use
+--network-passphrase or STELLAR_NETWORK_PASSPHRASE` — even though `stellar
+network ls -l` shows the `testnet` alias configured correctly with both a
+rpc_url and a network_passphrase. Root cause not identified (possibly a
+regression in that CLI version's alias-resolution path); the workaround is to
+pass `--rpc-url https://soroban-testnet.stellar.org --network-passphrase
+"Test SDF Network ; September 2015"` explicitly instead of `--network
+testnet`, which does work. If `scripts/deploy-contract.sh` /
+`scripts/deploy-instance.sh` hit this too, apply the same substitution there.
+
 ## Soroban RPC `getEvents` — pagination gotcha (VK-21)
 
 If you're paging through `server.getEvents(...)` results (the indexer does
