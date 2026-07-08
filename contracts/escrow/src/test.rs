@@ -8,8 +8,11 @@ use crate::{Error, EscrowState, TournamentEscrow, TournamentEscrowClient};
 use soroban_sdk::{
     testutils::Address as _,
     token::{StellarAssetClient, TokenClient},
-    vec, Address, Env,
+    vec, Address, Env, Vec,
 };
+
+const DEFAULT_COMMITTED_AMOUNT: i128 = 1_000_0000000; // 1000.0000000, 7-decimal stroops
+const DEFAULT_PLATFORM_FEE_BPS: u32 = 150; // 1.5%
 
 fn create_token<'a>(env: &Env, admin: &Address) -> (TokenClient<'a>, StellarAssetClient<'a>) {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
@@ -21,6 +24,8 @@ struct Setup {
     client: TournamentEscrowClient<'static>,
     admin: Address,
     organizer: Address,
+    fee_recipient: Address,
+    platform_fee_bps: u32,
     token: TokenClient<'static>,
     token_admin: StellarAssetClient<'static>,
     committed_amount: i128,
@@ -32,22 +37,57 @@ fn setup() -> Setup {
 
     let admin = Address::generate(&env);
     let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
     let asset_admin = Address::generate(&env);
     let (token, token_admin) = create_token(&env, &asset_admin);
 
     let contract_id = env.register(TournamentEscrow, ());
     let client = TournamentEscrowClient::new(&env, &contract_id);
 
-    let committed_amount: i128 = 1_000_0000000; // 1000.0000000 in 7-decimal stroops
+    let committed_amount = DEFAULT_COMMITTED_AMOUNT;
+    let platform_fee_bps = DEFAULT_PLATFORM_FEE_BPS;
     client.init(
         &admin,
         &organizer,
         &token.address,
         &vec![&env, 70u32, 20u32, 10u32],
         &committed_amount,
+        &platform_fee_bps,
+        &fee_recipient,
     );
 
-    Setup { env, client, admin, organizer, token, token_admin, committed_amount }
+    Setup {
+        env,
+        client,
+        admin,
+        organizer,
+        fee_recipient,
+        platform_fee_bps,
+        token,
+        token_admin,
+        committed_amount,
+    }
+}
+
+/// Advances a fresh setup through fund -> lock -> set_winners ->
+/// mark_distributable for the given pot size, returning the winner addresses
+/// in rank order alongside the setup. Shared by all distribute() tests.
+fn setup_distributable(pot: i128) -> (Setup, Vec<Address>) {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &pot);
+    s.client.fund(&s.organizer, &pot);
+    s.client.lock(&s.organizer);
+
+    let winners = vec![
+        &s.env,
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+    ];
+    s.client.set_winners(&s.admin, &winners);
+    s.client.mark_distributable(&s.admin);
+
+    (s, winners)
 }
 
 #[test]
@@ -55,6 +95,29 @@ fn init_sets_funding_state_and_zero_balance() {
     let s = setup();
     assert_eq!(s.client.get_state(), EscrowState::Funding);
     assert_eq!(s.client.get_pot(), 0);
+}
+
+#[test]
+fn init_rejects_platform_fee_over_10000_bps() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
+    let (token, _) = create_token(&env, &Address::generate(&env));
+    let contract_id = env.register(TournamentEscrow, ());
+    let client = TournamentEscrowClient::new(&env, &contract_id);
+
+    let result = client.try_init(
+        &admin,
+        &organizer,
+        &token.address,
+        &vec![&env, 100u32],
+        &1000i128,
+        &10_001u32,
+        &fee_recipient,
+    );
+    assert_eq!(result, Err(Ok(Error::InvalidPlatformFee)));
 }
 
 #[test]
@@ -66,6 +129,8 @@ fn double_init_is_rejected() {
         &s.token.address,
         &vec![&s.env, 100u32],
         &s.committed_amount,
+        &s.platform_fee_bps,
+        &s.fee_recipient,
     );
     assert_eq!(result, Err(Ok(Error::AlreadyInitialized)));
 }
@@ -76,12 +141,20 @@ fn init_rejects_prize_splits_not_summing_to_100() {
     env.mock_all_auths();
     let admin = Address::generate(&env);
     let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
     let (token, _) = create_token(&env, &Address::generate(&env));
     let contract_id = env.register(TournamentEscrow, ());
     let client = TournamentEscrowClient::new(&env, &contract_id);
 
-    let result =
-        client.try_init(&admin, &organizer, &token.address, &vec![&env, 70u32, 20u32], &1000i128);
+    let result = client.try_init(
+        &admin,
+        &organizer,
+        &token.address,
+        &vec![&env, 70u32, 20u32],
+        &1000i128,
+        &150u32,
+        &fee_recipient,
+    );
     assert_eq!(result, Err(Ok(Error::InvalidPrizeSplits)));
 }
 
@@ -91,11 +164,20 @@ fn init_rejects_non_positive_committed_amount() {
     env.mock_all_auths();
     let admin = Address::generate(&env);
     let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
     let (token, _) = create_token(&env, &Address::generate(&env));
     let contract_id = env.register(TournamentEscrow, ());
     let client = TournamentEscrowClient::new(&env, &contract_id);
 
-    let result = client.try_init(&admin, &organizer, &token.address, &vec![&env, 100u32], &0i128);
+    let result = client.try_init(
+        &admin,
+        &organizer,
+        &token.address,
+        &vec![&env, 100u32],
+        &0i128,
+        &150u32,
+        &fee_recipient,
+    );
     assert_eq!(result, Err(Ok(Error::InvalidAmount)));
 }
 
@@ -246,4 +328,183 @@ fn fund_and_deposit_entry_rejected_once_locked() {
     s.token_admin.mint(&alice, &10_0000000);
     let result = s.client.try_deposit_entry(&alice, &10_0000000);
     assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+// --- VK-7: set_winners / mark_distributable / distribute -------------------
+
+#[test]
+fn set_winners_rejects_non_admin_caller() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let winners = vec![&s.env, s.organizer.clone(), s.organizer.clone(), s.organizer.clone()];
+    let result = s.client.try_set_winners(&s.organizer, &winners);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn set_winners_rejects_length_mismatch_with_prize_splits() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let winners = vec![&s.env, s.organizer.clone()]; // splits has 3 ranks, not 1
+    let result = s.client.try_set_winners(&s.admin, &winners);
+    assert_eq!(result, Err(Ok(Error::InvalidWinners)));
+}
+
+#[test]
+fn set_winners_rejects_before_locked() {
+    let s = setup();
+    let winners = vec![&s.env, s.organizer.clone(), s.organizer.clone(), s.organizer.clone()];
+    let result = s.client.try_set_winners(&s.admin, &winners);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn set_winners_stores_and_is_readable() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let winners = vec![
+        &s.env,
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+    ];
+    s.client.set_winners(&s.admin, &winners);
+
+    assert_eq!(s.client.get_winners(), winners);
+}
+
+#[test]
+fn mark_distributable_rejects_non_admin() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+    let winners = vec![&s.env, s.organizer.clone(), s.organizer.clone(), s.organizer.clone()];
+    s.client.set_winners(&s.admin, &winners);
+
+    let result = s.client.try_mark_distributable(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn mark_distributable_rejects_without_winners_set() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let result = s.client.try_mark_distributable(&s.admin);
+    assert_eq!(result, Err(Ok(Error::WinnersNotSet)));
+}
+
+#[test]
+fn mark_distributable_rejects_when_not_locked() {
+    let s = setup(); // still Funding
+    let result = s.client.try_mark_distributable(&s.admin);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn mark_distributable_transitions_state() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+    let winners = vec![&s.env, s.organizer.clone(), s.organizer.clone(), s.organizer.clone()];
+    s.client.set_winners(&s.admin, &winners);
+
+    s.client.mark_distributable(&s.admin);
+
+    assert_eq!(s.client.get_state(), EscrowState::Distributable);
+}
+
+#[test]
+fn distribute_rejects_when_not_distributable() {
+    let s = setup();
+    let result = s.client.try_distribute();
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn distribute_pays_winners_and_fee_from_committed_amount() {
+    let (s, winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
+    let pot = DEFAULT_COMMITTED_AMOUNT;
+    let fee = pot * DEFAULT_PLATFORM_FEE_BPS as i128 / 10_000;
+    let remaining = pot - fee;
+    let payout0 = remaining * 70 / 100;
+    let payout1 = remaining * 20 / 100;
+    let payout2 = remaining * 10 / 100;
+    let dust = remaining - (payout0 + payout1 + payout2);
+
+    s.client.distribute();
+
+    assert_eq!(s.client.get_state(), EscrowState::Settled);
+    assert_eq!(s.token.balance(&winners.get(0).unwrap()), payout0 + dust);
+    assert_eq!(s.token.balance(&winners.get(1).unwrap()), payout1);
+    assert_eq!(s.token.balance(&winners.get(2).unwrap()), payout2);
+    assert_eq!(s.token.balance(&s.fee_recipient), fee);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+}
+
+#[test]
+fn distribute_invariant_holds_when_pot_exceeds_committed_amount() {
+    // Design note from VK-7 review: distribute() must compute payouts from
+    // the *actual* balance, not committed_amount, so an over-funded pot
+    // (organizer top-up / over-collected entry fees) never leaves surplus
+    // stranded in the contract.
+    let overfunded_pot: i128 = 1_700_0000000; // committed_amount is 1000.0000000
+    let (s, winners) = setup_distributable(overfunded_pot);
+
+    s.client.distribute();
+
+    let fee = overfunded_pot * DEFAULT_PLATFORM_FEE_BPS as i128 / 10_000;
+    let remaining = overfunded_pot - fee;
+    let payout0 = remaining * 70 / 100;
+    let payout1 = remaining * 20 / 100;
+    let payout2 = remaining * 10 / 100;
+    let dust = remaining - (payout0 + payout1 + payout2);
+
+    // Invariant (PRD 4.1.1): sum(payouts) + fee == pot, exactly, even though
+    // pot > committed_amount. No dust or surplus left in the contract.
+    assert_eq!(s.token.balance(&winners.get(0).unwrap()), payout0 + dust);
+    assert_eq!(s.token.balance(&winners.get(1).unwrap()), payout1);
+    assert_eq!(s.token.balance(&winners.get(2).unwrap()), payout2);
+    assert_eq!(s.token.balance(&s.fee_recipient), fee);
+    assert_eq!(
+        (payout0 + dust) + payout1 + payout2 + fee,
+        overfunded_pot,
+        "sum(payouts) + fee must equal the actual pot, not committed_amount"
+    );
+    assert_eq!(s.token.balance(&s.client.address), 0, "no surplus left stranded in the contract");
+}
+
+#[test]
+fn distribute_is_idempotent_second_call_reverts() {
+    let (s, _winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
+    s.client.distribute();
+
+    let result = s.client.try_distribute();
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn distribute_is_permissionless_no_auth_required() {
+    let (s, _winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
+
+    // Clear all mocked auths to prove distribute() truly requires none — if
+    // it secretly called require_auth on anything, this would panic instead
+    // of succeeding.
+    s.env.set_auths(&[]);
+    s.client.distribute();
+
+    assert_eq!(s.client.get_state(), EscrowState::Settled);
 }

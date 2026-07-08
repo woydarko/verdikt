@@ -3,9 +3,9 @@
 //!
 //! State machine (PRD Section 8.1): Funding -> Locked -> (DisputeHold <-> Locked)
 //! -> Distributable -> Settled, with an alternate Funding/Locked -> Refunding ->
-//! Refunded path for cancellation. This module (VK-6) implements init, fund,
-//! deposit_entry, and the Funding -> Locked transition (lock). Dispute hold,
-//! winners, distribution, and refund land in VK-7/VK-8.
+//! Refunded path for cancellation. VK-6 implements init, fund, deposit_entry,
+//! and the Funding -> Locked transition (lock). VK-7 (this addition) implements
+//! set_winners, mark_distributable, and distribute. Refund lands in VK-8.
 //!
 //! Funding -> Locked is an explicit, organizer/admin-gated transition via
 //! lock() only. fund()/deposit_entry() never transition state themselves, even
@@ -13,6 +13,23 @@
 //! flexible until the organizer (or admin) explicitly closes funding. Deposits
 //! past committed_amount are accepted: committed_amount is a minimum guarantee
 //! threshold gating lock(), not a hard cap on the pot.
+//!
+//! distribute() therefore computes every payout from the *actual* balance at
+//! distribution time, not from committed_amount — splits are percentages of
+//! whatever the final pot turned out to be, so no surplus from top-ups or
+//! over-collected entry fees is ever left stranded in the contract.
+//!
+//! platform_fee_bps and fee_recipient are fixed at init() and immutable for
+//! the life of the instance — NOT caller-supplied arguments to distribute(),
+//! even though distribute() is permissionless once Distributable. This is a
+//! deliberate deviation from an earlier PRD draft, which had them as
+//! distribute() parameters: since that would let any caller (the function is
+//! intentionally permissionless) redirect the platform fee to their own
+//! address or zero it out, they were moved to init() instead, where only the
+//! admin sets them and they can never change afterward. Because destination
+//! and amounts are fully determined before distribute() is ever callable,
+//! permissionless execution is safe — a caller can only trigger a transfer
+//! whose outcome was already fixed, never redirect it.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
@@ -51,6 +68,19 @@ pub struct Locked {
     pub balance: i128,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WinnersSet {
+    pub winners: Vec<Address>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Distributed {
+    pub payouts: Vec<i128>,
+    pub fee: i128,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -63,6 +93,10 @@ pub enum Error {
     InvalidStateTransition = 6,
     InsufficientBalance = 7,
     Overflow = 8,
+    InvalidPlatformFee = 9,
+    InvalidWinners = 10,
+    WinnersNotSet = 11,
+    DisputeHoldActive = 12,
 }
 
 #[contracttype]
@@ -88,6 +122,9 @@ pub enum DataKey {
     Balance,
     State,
     Contribution(Address),
+    PlatformFeeBps,
+    FeeRecipient,
+    Winners,
 }
 
 #[contract]
@@ -98,6 +135,7 @@ impl TournamentEscrow {
     /// Initialize a new escrow instance. Called by the deploying party (the
     /// backend's authorized admin key) immediately after contract deploy.
     /// Guards against double-init. Sets state -> Funding.
+    #[allow(clippy::too_many_arguments)]
     pub fn init(
         env: Env,
         admin: Address,
@@ -105,6 +143,8 @@ impl TournamentEscrow {
         asset: Address,
         prize_splits: Vec<u32>,
         committed_amount: i128,
+        platform_fee_bps: u32,
+        fee_recipient: Address,
     ) -> Result<(), Error> {
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::AlreadyInitialized);
@@ -123,6 +163,14 @@ impl TournamentEscrow {
             return Err(Error::InvalidAmount);
         }
 
+        // 10_000 bps == 100%. Platform fee is expected to be single-digit
+        // percent (PRD Section 1.4: "1-3% of the pot") but the hard ceiling
+        // is 100% to guard against a fat-fingered init() draining the pot
+        // entirely into "fee".
+        if platform_fee_bps > 10_000 {
+            return Err(Error::InvalidPlatformFee);
+        }
+
         let storage = env.storage().instance();
         storage.set(&DataKey::Admin, &admin);
         storage.set(&DataKey::Organizer, &organizer);
@@ -131,6 +179,8 @@ impl TournamentEscrow {
         storage.set(&DataKey::CommittedAmount, &committed_amount);
         storage.set(&DataKey::Balance, &0i128);
         storage.set(&DataKey::State, &EscrowState::Funding);
+        storage.set(&DataKey::PlatformFeeBps, &platform_fee_bps);
+        storage.set(&DataKey::FeeRecipient, &fee_recipient);
 
         EscrowInitialized { organizer, asset, committed_amount }.publish(&env);
 
@@ -209,6 +259,138 @@ impl TournamentEscrow {
         Ok(())
     }
 
+    /// Record final per-rank winners. Admin-only bookkeeping — does not move
+    /// funds or transition state. Allowed in Locked or DisputeHold (recording
+    /// who won is independent of whether a dispute on some other match is
+    /// still blocking final distribution); rejected in any other state.
+    /// winners.len() must equal the prize_splits length recorded at init().
+    pub fn set_winners(env: Env, caller: Address, winners: Vec<Address>) -> Result<(), Error> {
+        caller.require_auth();
+
+        let admin = Self::require_admin(&env)?;
+        if caller != admin {
+            return Err(Error::Unauthorized);
+        }
+
+        let current = Self::current_state(&env)?;
+        if current != EscrowState::Locked && current != EscrowState::DisputeHold {
+            return Err(Error::InvalidStateTransition);
+        }
+
+        let prize_splits: Vec<u32> =
+            env.storage().instance().get(&DataKey::PrizeSplits).ok_or(Error::NotInitialized)?;
+        if winners.is_empty() || winners.len() != prize_splits.len() {
+            return Err(Error::InvalidWinners);
+        }
+
+        env.storage().instance().set(&DataKey::Winners, &winners);
+
+        WinnersSet { winners }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Admin-only. Preconditions: state == Locked (not DisputeHold — see
+    /// set_dispute_hold in VK-8), winners already recorded. Transitions
+    /// Locked -> Distributable.
+    pub fn mark_distributable(env: Env, caller: Address) -> Result<(), Error> {
+        caller.require_auth();
+
+        let admin = Self::require_admin(&env)?;
+        if caller != admin {
+            return Err(Error::Unauthorized);
+        }
+
+        let current = Self::current_state(&env)?;
+        if current == EscrowState::DisputeHold {
+            return Err(Error::DisputeHoldActive);
+        }
+        if current != EscrowState::Locked {
+            return Err(Error::InvalidStateTransition);
+        }
+
+        if !env.storage().instance().has(&DataKey::Winners) {
+            return Err(Error::WinnersNotSet);
+        }
+
+        env.storage().instance().set(&DataKey::State, &EscrowState::Distributable);
+
+        Ok(())
+    }
+
+    /// Permissionless once Distributable — no require_auth, by design (see
+    /// module docs). Computes each rank's payout from the *actual* balance at
+    /// distribution time (not committed_amount), transfers to recorded
+    /// winners and the platform fee (fixed at init()) to fee_recipient, then
+    /// transitions to Settled. A second call after Settled reverts with
+    /// InvalidStateTransition rather than double-paying (idempotent).
+    pub fn distribute(env: Env) -> Result<(), Error> {
+        Self::require_state(&env, EscrowState::Distributable)?;
+
+        let storage = env.storage().instance();
+        let balance = Self::balance(&env);
+        let platform_fee_bps: u32 =
+            storage.get(&DataKey::PlatformFeeBps).ok_or(Error::NotInitialized)?;
+        let fee_recipient: Address =
+            storage.get(&DataKey::FeeRecipient).ok_or(Error::NotInitialized)?;
+        let prize_splits: Vec<u32> =
+            storage.get(&DataKey::PrizeSplits).ok_or(Error::NotInitialized)?;
+        let winners: Vec<Address> = storage.get(&DataKey::Winners).ok_or(Error::WinnersNotSet)?;
+        let asset: Address = storage.get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
+
+        let fee = balance
+            .checked_mul(platform_fee_bps as i128)
+            .ok_or(Error::Overflow)?
+            .checked_div(10_000)
+            .ok_or(Error::Overflow)?;
+        let remaining = balance.checked_sub(fee).ok_or(Error::Overflow)?;
+
+        let mut payouts: Vec<i128> = Vec::new(&env);
+        let mut paid_out: i128 = 0;
+        for pct in prize_splits.iter() {
+            let payout = remaining
+                .checked_mul(pct as i128)
+                .ok_or(Error::Overflow)?
+                .checked_div(100)
+                .ok_or(Error::Overflow)?;
+            payouts.push_back(payout);
+            paid_out = paid_out.checked_add(payout).ok_or(Error::Overflow)?;
+        }
+
+        // Integer-division dust (from the percentage splits not dividing
+        // remaining evenly) goes to rank 1, per PRD 4.1.1's rounding/dust
+        // mitigation: "assign remainder (dust) to a defined rank (e.g. 1st)
+        // so sum(payouts)+fee == pot exactly."
+        let dust = remaining.checked_sub(paid_out).ok_or(Error::Overflow)?;
+        let first = payouts.get(0).ok_or(Error::InvalidWinners)?;
+        payouts.set(0, first.checked_add(dust).ok_or(Error::Overflow)?);
+
+        // Checks-effects-interactions: settle state before any transfer, per
+        // PRD 4.1.1 — so even though Soroban's execution model doesn't allow
+        // classic EVM-style reentrancy, the escrow can never be observed in
+        // Distributable state with funds already partially paid out.
+        env.storage().instance().set(&DataKey::State, &EscrowState::Settled);
+
+        let token_client = token::Client::new(&env, &asset);
+        let contract_address = env.current_contract_address();
+        for (winner, payout) in winners.iter().zip(payouts.iter()) {
+            if payout > 0 {
+                token_client.transfer(&contract_address, &winner, &payout);
+            }
+        }
+        if fee > 0 {
+            token_client.transfer(&contract_address, &fee_recipient, &fee);
+        }
+
+        Distributed { payouts, fee }.publish(&env);
+
+        Ok(())
+    }
+
+    pub fn get_winners(env: Env) -> Result<Vec<Address>, Error> {
+        env.storage().instance().get(&DataKey::Winners).ok_or(Error::WinnersNotSet)
+    }
+
     pub fn get_state(env: Env) -> Result<EscrowState, Error> {
         env.storage().instance().get(&DataKey::State).ok_or(Error::NotInitialized)
     }
@@ -239,12 +421,15 @@ impl TournamentEscrow {
     }
 
     fn require_state(env: &Env, expected: EscrowState) -> Result<(), Error> {
-        let current: EscrowState =
-            env.storage().instance().get(&DataKey::State).ok_or(Error::NotInitialized)?;
+        let current = Self::current_state(env)?;
         if current != expected {
             return Err(Error::InvalidStateTransition);
         }
         Ok(())
+    }
+
+    fn current_state(env: &Env) -> Result<EscrowState, Error> {
+        env.storage().instance().get(&DataKey::State).ok_or(Error::NotInitialized)
     }
 
     /// Transfers `amount` of the escrow's asset from `from` into this
