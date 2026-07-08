@@ -171,7 +171,6 @@ pub enum EscrowState {
     DisputeHold,
     Distributable,
     Settled,
-    Refunding,
     Refunded,
 }
 
