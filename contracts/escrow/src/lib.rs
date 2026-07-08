@@ -191,10 +191,13 @@ impl TournamentEscrow {
 
         admin.require_auth();
 
+        if prize_splits.is_empty() {
+            return Err(Error::InvalidPrizeSplits);
+        }
         let sum: u32 = prize_splits
             .iter()
             .try_fold(0u32, |acc, pct| acc.checked_add(pct).ok_or(Error::Overflow))?;
-        if sum != 100 || prize_splits.is_empty() {
+        if sum != 100 {
             return Err(Error::InvalidPrizeSplits);
         }
 

@@ -248,6 +248,15 @@ fn deposit_entry_accepts_any_participant_and_accumulates() {
 }
 
 #[test]
+fn deposit_entry_rejects_non_positive_amount() {
+    let s = setup();
+    let alice = Address::generate(&s.env);
+    s.token_admin.mint(&alice, &100_0000000);
+    let result = s.client.try_deposit_entry(&alice, &0i128);
+    assert_eq!(result, Err(Ok(Error::InvalidAmount)));
+}
+
+#[test]
 fn deposits_past_committed_amount_are_accepted() {
     let s = setup();
     s.token_admin.mint(&s.organizer, &2_000_0000000);
@@ -385,6 +394,28 @@ fn set_winners_stores_and_is_readable() {
 }
 
 #[test]
+fn set_winners_allowed_during_dispute_hold() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+    s.client.set_dispute_hold(&s.admin, &true);
+
+    let winners = vec![
+        &s.env,
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+    ];
+    s.client.set_winners(&s.admin, &winners);
+
+    assert_eq!(s.client.get_winners(), winners);
+    // Recording winners is bookkeeping only — it must not itself clear the
+    // dispute hold or otherwise change state.
+    assert_eq!(s.client.get_state(), EscrowState::DisputeHold);
+}
+
+#[test]
 fn mark_distributable_rejects_non_admin() {
     let s = setup();
     s.token_admin.mint(&s.organizer, &s.committed_amount);
@@ -487,6 +518,81 @@ fn distribute_invariant_holds_when_pot_exceeds_committed_amount() {
         "sum(payouts) + fee must equal the actual pot, not committed_amount"
     );
     assert_eq!(s.token.balance(&s.client.address), 0, "no surplus left stranded in the contract");
+}
+
+#[test]
+fn distribute_with_single_rank_split_has_zero_dust() {
+    // Degenerate case: a single winner-take-all rank. remaining divides
+    // evenly (100/100), so dust must be exactly zero and the sole winner
+    // gets the entire remaining balance.
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
+    let (token, token_admin) = create_token(&env, &Address::generate(&env));
+    let contract_id = env.register(TournamentEscrow, ());
+    let client = TournamentEscrowClient::new(&env, &contract_id);
+
+    let committed_amount = 1_000_0000000i128;
+    client.init(
+        &admin,
+        &organizer,
+        &token.address,
+        &vec![&env, 100u32],
+        &committed_amount,
+        &DEFAULT_PLATFORM_FEE_BPS,
+        &fee_recipient,
+    );
+    token_admin.mint(&organizer, &committed_amount);
+    client.fund(&organizer, &committed_amount);
+    client.lock(&organizer);
+    let winner = Address::generate(&env);
+    client.set_winners(&admin, &vec![&env, winner.clone()]);
+    client.mark_distributable(&admin);
+
+    client.distribute();
+
+    let fee = committed_amount * DEFAULT_PLATFORM_FEE_BPS as i128 / 10_000;
+    let remaining = committed_amount - fee;
+    assert_eq!(token.balance(&winner), remaining);
+    assert_eq!(token.balance(&fee_recipient), fee);
+    assert_eq!(token.balance(&contract_id), 0);
+}
+
+#[test]
+fn distribute_with_zero_platform_fee_skips_fee_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let organizer = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
+    let (token, token_admin) = create_token(&env, &Address::generate(&env));
+    let contract_id = env.register(TournamentEscrow, ());
+    let client = TournamentEscrowClient::new(&env, &contract_id);
+
+    let committed_amount = 1_000_0000000i128;
+    client.init(
+        &admin,
+        &organizer,
+        &token.address,
+        &vec![&env, 100u32],
+        &committed_amount,
+        &0u32, // zero platform fee
+        &fee_recipient,
+    );
+    token_admin.mint(&organizer, &committed_amount);
+    client.fund(&organizer, &committed_amount);
+    client.lock(&organizer);
+    let winner = Address::generate(&env);
+    client.set_winners(&admin, &vec![&env, winner.clone()]);
+    client.mark_distributable(&admin);
+
+    client.distribute();
+
+    assert_eq!(token.balance(&winner), committed_amount);
+    assert_eq!(token.balance(&fee_recipient), 0);
+    assert_eq!(token.balance(&contract_id), 0);
 }
 
 #[test]
@@ -791,4 +897,30 @@ fn refund_at_max_contributors_completes_within_resource_budget() {
         cpu_insns < 10_000_000,
         "refund() at MAX_CONTRIBUTORS used {cpu_insns} CPU instructions, expected well under 10,000,000"
     );
+}
+
+// --- Uninitialized-contract view calls ---------------------------------
+
+#[test]
+fn get_state_on_uninitialized_contract_errors() {
+    let env = Env::default();
+    let contract_id = env.register(TournamentEscrow, ());
+    let client = TournamentEscrowClient::new(&env, &contract_id);
+
+    assert_eq!(client.try_get_state(), Err(Ok(Error::NotInitialized)));
+}
+
+#[test]
+fn get_pot_on_uninitialized_contract_errors() {
+    let env = Env::default();
+    let contract_id = env.register(TournamentEscrow, ());
+    let client = TournamentEscrowClient::new(&env, &contract_id);
+
+    assert_eq!(client.try_get_pot(), Err(Ok(Error::NotInitialized)));
+}
+
+#[test]
+fn get_winners_before_set_winners_errors() {
+    let s = setup();
+    assert_eq!(s.client.try_get_winners(), Err(Ok(Error::WinnersNotSet)));
 }
