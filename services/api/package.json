@@ -6,7 +6,9 @@
   "main": "./src/index.ts",
   "scripts": {
     "dev": "echo \"VK-12: Fastify server not yet implemented\" && exit 0",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "echo \"VK-4: Prisma schema not yet implemented\" && exit 0",
+    "db:seed": "echo \"VK-4: Prisma schema not yet implemented\" && exit 0"
   },
   "dependencies": {
     "@verdikt/shared": "workspace:*"

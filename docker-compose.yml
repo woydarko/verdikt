@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: verdikt-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-verdikt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-verdikt}
+      POSTGRES_DB: ${POSTGRES_DB:-verdikt}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - verdikt_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-verdikt} -d ${POSTGRES_DB:-verdikt}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: verdikt-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - verdikt_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  verdikt_postgres_data:
+  verdikt_redis_data:
