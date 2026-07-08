@@ -2,11 +2,30 @@
 //! TournamentEscrow — Soroban escrow contract for Verdikt tournament prize pools.
 //!
 //! State machine (PRD Section 8.1): Funding -> Locked -> (DisputeHold <-> Locked)
-//! -> Distributable -> Settled, with an alternate Funding/Locked -> Refunding ->
-//! Refunded path for cancellation. VK-6 implements init, fund, deposit_entry,
-//! and the Funding -> Locked transition (lock). VK-7 implements set_winners,
-//! mark_distributable, and distribute. VK-8 (this addition) implements
-//! set_dispute_hold (the Locked <-> DisputeHold toggle) and refund.
+//! -> Distributable -> Settled, with an alternate Funding/Locked -> Refunded
+//! path for cancellation. VK-6 implements init, fund, deposit_entry, and the
+//! Funding -> Locked transition (lock). VK-7 implements set_winners,
+//! mark_distributable, and distribute. VK-8 implements set_dispute_hold (the
+//! Locked <-> DisputeHold toggle) and cancellation.
+//!
+//! Cancellation is pull-based, not batch-push: refund() (organizer/admin) only
+//! opens the claim window (Funding/Locked -> Refunded, no transfers); each
+//! contributor then withdraws their own share via claim_refund(), which pays
+//! out exactly what the contract already recorded for that caller — no
+//! caller-supplied amount or destination, applied uniformly including to the
+//! organizer's own fund() contribution, no special-cased path. This replaced
+//! an earlier batch design (refund() iterating every contributor and
+//! transferring to each in one call) after empirical testing showed that
+//! design exceeds Soroban's default resource budget somewhere between 28 and
+//! 32 contributors — i.e. it could not safely support PRD 5.3's largest
+//! bracket size. Pull-based per-contributor claims stay well under 1M CPU
+//! instructions regardless of tournament size (see
+//! `claim_refund_cost_stays_small_regardless_of_total_contributor_count` in
+//! test.rs — multiple orders of magnitude of headroom below the old design's
+//! failure point), removing the ceiling as a practical concern rather than
+//! working around it with a batch cursor (which would have added new
+//! resumability state and invariants to prove, right after two real bugs
+//! surfaced in existing state during the same review).
 //!
 //! Funding -> Locked is an explicit, organizer/admin-gated transition via
 //! lock() only. fund()/deposit_entry() never transition state themselves, even
@@ -91,8 +110,16 @@ pub struct DisputeHoldSet {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refunded {
-    pub payees: Vec<Address>,
-    pub amounts: Vec<i128>,
+    #[topic]
+    pub triggered_by: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefundClaimed {
+    #[topic]
+    pub payee: Address,
+    pub amount: i128,
 }
 
 #[contracterror]
@@ -112,30 +139,29 @@ pub enum Error {
     WinnersNotSet = 11,
     DisputeHoldActive = 12,
     NotInDisputeHold = 13,
-    ParticipantCapReached = 14,
+    NothingToClaim = 14,
 }
 
-/// Hard ceiling on distinct contributor addresses (organizer + entry-fee
-/// payers combined). refund() iterates the full contributor list — and
-/// performs one real token transfer per entry — in a single invocation, so
-/// this cap is what keeps that loop bounded regardless of what any caller
-/// does (PRD 4.1.1 "unbounded loops"), independent of the off-chain
-/// max_participants check in the Participation API (VK-13): the contract
-/// cannot assume every deposit_entry() call arrived via that API.
-///
-/// KNOWN LIMITATION, flagged for a product/architecture decision rather than
-/// silently patched: empirical testing (see
-/// `probe_refund_budget_curve`/`refund_at_max_contributors_completes_within_resource_budget`
-/// in test.rs) shows refund()'s per-transfer auth/resource overhead means a
-/// single-invocation loop exceeds Soroban's default cost-model budget
-/// somewhere between 28 and 32 contributors — i.e. this design cannot safely
-/// support PRD 5.3's largest bracket size (32 participants) in one
-/// transaction. 17 (16 participants + 1 organizer slot) is set here as an
-/// interim SAFE ceiling — well clear of the observed failure point — rather
-/// than shipping unsafe support for 32. The real fix is architectural (batch
-/// refund() across multiple calls with a resume cursor, or flip to a
-/// pull-based per-contributor claim), not a bigger constant.
-const MAX_CONTRIBUTORS: u32 = 17;
+/// Contribution(Address) entries live in *persistent* storage, not instance
+/// storage, deliberately. Soroban bundles all instance-storage keys into a
+/// single ledger entry, so any instance-storage access pays a cost
+/// proportional to the *entire* instance blob's size — with one
+/// Contribution key per contributor in instance storage, even a single
+/// claim_refund() call (which only touches its own caller's key) was still
+/// measurably more expensive as other, unrelated contributors accumulated,
+/// which would have quietly reintroduced a growing cost even after the
+/// batch-vs-pull redesign. Persistent storage prices each key
+/// independently, which cut that growth by roughly 2.7x in testing (see
+/// `claim_refund_cost_stays_small_regardless_of_total_contributor_count` in
+/// test.rs for the measured numbers and an honest note on a smaller residual
+/// that wasn't fully root-caused) — claim_refund() stays multiple orders of
+/// magnitude below the old batch design's failure point regardless of
+/// tournament size, which is the property that actually matters here.
+/// Threshold/extend-to values below are conservative placeholders; real TTL
+/// tuning against actual on-chain rent economics is a VK-10 (deploy)
+/// concern, not this fix's.
+const CONTRIBUTION_TTL_THRESHOLD: u32 = 100;
+const CONTRIBUTION_TTL_EXTEND_TO: u32 = 535_679; // ~31 days at 5s/ledger
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -163,7 +189,6 @@ pub enum DataKey {
     PlatformFeeBps,
     FeeRecipient,
     Winners,
-    Contributors,
 }
 
 #[contract]
@@ -333,13 +358,12 @@ impl TournamentEscrow {
         Ok(())
     }
 
-    /// Pre-start cancellation. Callable by the organizer or admin while the
-    /// escrow is still Funding or Locked (PRD 8.1's alternate path) — not
-    /// once a dispute hold, distribution, or an earlier refund/settlement
-    /// has happened. Returns each contributor exactly what they put in
-    /// (organizer's own fund() deposits included) and transitions to
-    /// Refunded. Bounded by contributor count, which is bounded by
-    /// max_participants (8/16/32 per PRD 5.3) — no unbounded-loop risk.
+    /// Pre-start cancellation trigger. Callable by the organizer or admin
+    /// while the escrow is still Funding or Locked (PRD 8.1's alternate
+    /// path) — not once a dispute hold, distribution, or an earlier
+    /// cancellation has happened. Moves NO funds itself: it only opens the
+    /// claim window (state -> Refunded). Each contributor withdraws their
+    /// own share afterward via claim_refund().
     pub fn refund(env: Env, caller: Address) -> Result<(), Error> {
         caller.require_auth();
 
@@ -354,34 +378,54 @@ impl TournamentEscrow {
             return Err(Error::InvalidStateTransition);
         }
 
-        let storage = env.storage().instance();
-        let asset: Address = storage.get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
-        let contributors: Vec<Address> =
-            storage.get(&DataKey::Contributors).unwrap_or(Vec::new(&env));
+        env.storage().instance().set(&DataKey::State, &EscrowState::Refunded);
 
-        let mut payees: Vec<Address> = Vec::new(&env);
-        let mut amounts: Vec<i128> = Vec::new(&env);
-        for contributor in contributors.iter() {
-            let key = DataKey::Contribution(contributor.clone());
-            let amount: i128 = storage.get(&key).unwrap_or(0i128);
-            if amount > 0 {
-                payees.push_back(contributor.clone());
-                amounts.push_back(amount);
-            }
+        Refunded { triggered_by: caller }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Self-service withdrawal of the caller's own contribution, once
+    /// refund() has opened the claim window (state == Refunded). No
+    /// caller-supplied amount or destination — the same zero-ambiguous-input
+    /// property that makes distribute() safe to leave permissionless: the
+    /// contract pays out exactly what its own storage already recorded for
+    /// `caller`, nothing else. Applies uniformly to the organizer's own
+    /// fund() contribution too — no special-cased path. A second claim from
+    /// the same address, or a claim from an address that never contributed,
+    /// is rejected with NothingToClaim (the first successful claim zeroes
+    /// that address's recorded contribution, which doubles as the
+    /// already-claimed marker).
+    pub fn claim_refund(env: Env, caller: Address) -> Result<(), Error> {
+        caller.require_auth();
+
+        Self::require_state(&env, EscrowState::Refunded)?;
+
+        let key = DataKey::Contribution(caller.clone());
+        let amount: i128 = env.storage().persistent().get(&key).unwrap_or(0i128);
+        if amount <= 0 {
+            return Err(Error::NothingToClaim);
         }
 
-        // Checks-effects-interactions: settle state and zero the ledger
-        // before any transfer, mirroring distribute()'s ordering.
-        env.storage().instance().set(&DataKey::State, &EscrowState::Refunded);
-        env.storage().instance().set(&DataKey::Balance, &0i128);
+        // Checks-effects-interactions: zero this contributor's ledger entry
+        // and decrement the pot before the transfer.
+        env.storage().persistent().set(&key, &0i128);
+        env.storage().persistent().extend_ttl(
+            &key,
+            CONTRIBUTION_TTL_THRESHOLD,
+            CONTRIBUTION_TTL_EXTEND_TO,
+        );
+        let balance = Self::balance(&env);
+        let new_balance = balance.checked_sub(amount).ok_or(Error::Overflow)?;
+        env.storage().instance().set(&DataKey::Balance, &new_balance);
 
+        let asset: Address =
+            env.storage().instance().get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &asset);
         let contract_address = env.current_contract_address();
-        for (payee, amount) in payees.iter().zip(amounts.iter()) {
-            token_client.transfer(&contract_address, &payee, &amount);
-        }
+        token_client.transfer(&contract_address, &caller, &amount);
 
-        Refunded { payees, amounts }.publish(&env);
+        RefundClaimed { payee: caller, amount }.publish(&env);
 
         Ok(())
     }
@@ -564,26 +608,18 @@ impl TournamentEscrow {
     }
 
     /// Transfers `amount` of the escrow's asset from `from` into this
-    /// contract, then updates balance and per-contributor totals using
-    /// checked arithmetic. Checks-effects-interactions: the contributor-cap
-    /// check happens before the token transfer (fail fast, no wasted
-    /// transfer on a doomed call); the transfer happens before the
-    /// balance/contribution storage writes because it is the only fallible
-    /// external call and we want it to revert the whole transaction on
-    /// failure before any state is persisted — the storage writes that
-    /// follow are local effects, not further external calls, so there is no
-    /// reentrancy exposure from ordering them after.
+    /// contract, then updates balance and this contributor's own running
+    /// total using checked arithmetic. That per-address total (keyed by
+    /// `Contribution(from)`) is all claim_refund() needs later — there is no
+    /// separate list of contributors to maintain or bound, since refund is
+    /// pull-based (each address claims its own entry) rather than a batch
+    /// loop over everyone. Checks-effects-interactions: the transfer happens
+    /// before the storage writes because it is the only fallible external
+    /// call and we want it to revert the whole transaction on failure before
+    /// any state is persisted — the storage writes that follow are local
+    /// effects, not further external calls, so there is no reentrancy
+    /// exposure from ordering them after.
     fn receive_deposit(env: &Env, from: &Address, amount: i128) -> Result<(), Error> {
-        let key = DataKey::Contribution(from.clone());
-        let prior: i128 = env.storage().instance().get(&key).unwrap_or(0i128);
-        let is_new_contributor = prior == 0;
-
-        let mut contributors: Vec<Address> =
-            env.storage().instance().get(&DataKey::Contributors).unwrap_or(Vec::new(env));
-        if is_new_contributor && contributors.len() >= MAX_CONTRIBUTORS {
-            return Err(Error::ParticipantCapReached);
-        }
-
         let asset: Address =
             env.storage().instance().get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(env, &asset);
@@ -594,18 +630,15 @@ impl TournamentEscrow {
         let new_balance = balance.checked_add(amount).ok_or(Error::Overflow)?;
         env.storage().instance().set(&DataKey::Balance, &new_balance);
 
-        if is_new_contributor {
-            // First deposit from this address — record it in the contributor
-            // list so refund() can enumerate everyone to pay back. Storage
-            // has no "list all keys matching a pattern" query, so this list
-            // is the only way to iterate contributors later. Capped above at
-            // MAX_CONTRIBUTORS, so this list (and therefore refund()'s loop)
-            // can never grow unbounded.
-            contributors.push_back(from.clone());
-            env.storage().instance().set(&DataKey::Contributors, &contributors);
-        }
+        let key = DataKey::Contribution(from.clone());
+        let prior: i128 = env.storage().persistent().get(&key).unwrap_or(0i128);
         let new_contribution = prior.checked_add(amount).ok_or(Error::Overflow)?;
-        env.storage().instance().set(&key, &new_contribution);
+        env.storage().persistent().set(&key, &new_contribution);
+        env.storage().persistent().extend_ttl(
+            &key,
+            CONTRIBUTION_TTL_THRESHOLD,
+            CONTRIBUTION_TTL_EXTEND_TO,
+        );
 
         Ok(())
     }

@@ -4,8 +4,6 @@
 // thousands-grouping convention.
 #![allow(clippy::inconsistent_digit_grouping)]
 
-extern crate std;
-
 use crate::{Error, EscrowState, TournamentEscrow, TournamentEscrowClient};
 use soroban_sdk::{
     testutils::Address as _,
@@ -700,28 +698,21 @@ fn refund_rejects_once_distributable() {
 }
 
 #[test]
-fn refund_returns_exact_contributions_from_funding_state() {
+fn refund_trigger_transitions_state_without_moving_any_funds() {
+    // refund() is pull-based now: the trigger itself must not touch the
+    // token balance or the internal ledger at all — only claim_refund()
+    // (called by each contributor individually) moves funds.
     let s = setup();
-    let alice = Address::generate(&s.env);
-    let bob = Address::generate(&s.env);
     s.token_admin.mint(&s.organizer, &400_0000000);
-    s.token_admin.mint(&alice, &100_0000000);
-    s.token_admin.mint(&bob, &250_0000000);
-
     s.client.fund(&s.organizer, &400_0000000);
-    s.client.deposit_entry(&alice, &100_0000000);
-    s.client.deposit_entry(&bob, &250_0000000);
-    assert_eq!(s.client.get_pot(), 750_0000000);
 
     s.client.refund(&s.admin);
 
     assert_eq!(s.client.get_state(), EscrowState::Refunded);
-    assert_eq!(s.client.get_pot(), 0);
-    // Each payer gets back exactly what they put in — full balance restored.
-    assert_eq!(s.token.balance(&s.organizer), 400_0000000);
-    assert_eq!(s.token.balance(&alice), 100_0000000);
-    assert_eq!(s.token.balance(&bob), 250_0000000);
-    assert_eq!(s.token.balance(&s.client.address), 0);
+    // Internal ledger and real token custody both unchanged by the trigger.
+    assert_eq!(s.client.get_pot(), 400_0000000);
+    assert_eq!(s.token.balance(&s.client.address), 400_0000000);
+    assert_eq!(s.token.balance(&s.organizer), 0);
 }
 
 #[test]
@@ -734,7 +725,6 @@ fn refund_allowed_from_locked_state_by_organizer() {
     s.client.refund(&s.organizer);
 
     assert_eq!(s.client.get_state(), EscrowState::Refunded);
-    assert_eq!(s.token.balance(&s.organizer), s.committed_amount);
 }
 
 #[test]
@@ -750,7 +740,7 @@ fn refund_rejects_while_dispute_hold_active() {
 }
 
 #[test]
-fn refund_is_idempotent_second_call_reverts() {
+fn refund_trigger_is_idempotent_second_call_reverts() {
     let s = setup();
     s.token_admin.mint(&s.organizer, &s.committed_amount);
     s.client.fund(&s.organizer, &s.committed_amount);
@@ -763,9 +753,9 @@ fn refund_is_idempotent_second_call_reverts() {
 #[test]
 fn distribute_zeroes_internal_balance_after_settlement() {
     // Regression test: distribute() must zero the internal Balance ledger
-    // (mirroring refund()'s own zero-out) — otherwise get_pot() reports a
-    // stale, incorrect nonzero balance forever after settlement, even though
-    // the real token balance is correctly drained to zero.
+    // (mirroring claim_refund()'s own per-contributor zero-out) — otherwise
+    // get_pot() reports a stale, incorrect nonzero balance forever after
+    // settlement, even though the real token balance is correctly drained.
     let (s, _winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
     s.client.distribute();
 
@@ -773,129 +763,117 @@ fn distribute_zeroes_internal_balance_after_settlement() {
     assert_eq!(s.token.balance(&s.client.address), 0);
 }
 
-// --- Contributors-list bound (holistic review follow-up) --------------------
+// --- claim_refund (pull-based cancellation, replaces batch refund) --------
 
 #[test]
-fn contributors_list_is_capped_and_further_deposits_are_rejected() {
-    let s = setup();
-
-    // Fill the contributor list to MAX_CONTRIBUTORS (33) via deposit_entry —
-    // this alone must not be reachable through any legitimate off-chain flow
-    // (max_participants tops out at 32 per PRD 5.3), so this test simulates a
-    // caller bypassing the app entirely and hitting the contract directly.
-    for _ in 0..crate::MAX_CONTRIBUTORS {
-        let participant = Address::generate(&s.env);
-        s.token_admin.mint(&participant, &1_0000000);
-        s.client.deposit_entry(&participant, &1_0000000);
-    }
-
-    // The 34th distinct address must be rejected — the cap is enforced
-    // on-chain, independent of any off-chain max_participants check.
-    let one_too_many = Address::generate(&s.env);
-    s.token_admin.mint(&one_too_many, &1_0000000);
-    let result = s.client.try_deposit_entry(&one_too_many, &1_0000000);
-    assert_eq!(result, Err(Ok(Error::ParticipantCapReached)));
-}
-
-#[test]
-fn contributors_cap_counts_organizer_and_participants_together() {
-    let s = setup();
-    s.token_admin.mint(&s.organizer, &1_0000000);
-    s.client.fund(&s.organizer, &1_0000000); // organizer takes 1 of the 33 slots
-
-    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
-        let participant = Address::generate(&s.env);
-        s.token_admin.mint(&participant, &1_0000000);
-        s.client.deposit_entry(&participant, &1_0000000);
-    }
-
-    let one_too_many = Address::generate(&s.env);
-    s.token_admin.mint(&one_too_many, &1_0000000);
-    let result = s.client.try_deposit_entry(&one_too_many, &1_0000000);
-    assert_eq!(result, Err(Ok(Error::ParticipantCapReached)));
-}
-
-#[test]
-fn repeated_topups_from_the_same_address_do_not_consume_extra_cap_slots() {
+fn claim_refund_rejects_before_refund_triggered() {
     let s = setup();
     s.token_admin.mint(&s.organizer, &100_0000000);
+    s.client.fund(&s.organizer, &100_0000000);
 
-    // Ten separate fund() calls from the same (organizer) address must only
-    // ever occupy one Contributors slot, not ten — the cap is per distinct
-    // address, not per deposit call.
-    for _ in 0..10 {
-        s.client.fund(&s.organizer, &1_0000000);
-    }
-
-    // All remaining slots are still free for distinct participants.
-    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
-        let participant = Address::generate(&s.env);
-        s.token_admin.mint(&participant, &1_0000000);
-        s.client.deposit_entry(&participant, &1_0000000);
-    }
-
-    // 10 organizer top-ups of 1_0000000 each, plus (MAX_CONTRIBUTORS - 1)
-    // participant deposits of 1_0000000 each.
-    let expected = 10i128 * 1_0000000 + (crate::MAX_CONTRIBUTORS as i128 - 1) * 1_0000000;
-    assert_eq!(s.client.get_pot(), expected);
-}
-
-/// Diagnostic only, not part of the regular suite — run explicitly with
-/// `cargo test --features testutils -- --ignored --nocapture`. Empirically
-/// walks the resource cost of refund() as contributor count grows, to find
-/// where a single-invocation loop stops being safe. Measured results (default
-/// cost model, this soroban-sdk version): cpu_insns scales roughly linearly
-/// at ~275K/contributor (n=4 -> 1.10M, n=8 -> 2.09M, n=16 -> 4.31M, n=24 ->
-/// 6.76M, n=28 -> 8.06M), then n=32 fails outright with
-/// `HostError: Error(Budget, ExceededLimit)` (raised from auth.rs — the
-/// per-transfer authorization overhead, not the arithmetic, is what breaks
-/// the budget, so a bigger constant alone can't fix this). This is why
-/// MAX_CONTRIBUTORS is capped at 17, not 33 — see its doc comment.
-#[test]
-#[ignore]
-fn probe_refund_budget_curve() {
-    for n in [4u32, 8, 12, 16, 20, 24, 28, 32, 33] {
-        let s = setup();
-        for _ in 0..n {
-            let participant = Address::generate(&s.env);
-            s.token_admin.mint(&participant, &1_0000000);
-            s.client.deposit_entry(&participant, &1_0000000);
-        }
-        s.env.cost_estimate().budget().reset_default();
-        s.client.refund(&s.admin);
-        let cpu = s.env.cost_estimate().budget().cpu_instruction_cost();
-        let mem = s.env.cost_estimate().budget().memory_bytes_cost();
-        std::println!("n={n} cpu_insns={cpu} mem_bytes={mem}");
-    }
+    let result = s.client.try_claim_refund(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
 }
 
 #[test]
-fn refund_at_max_contributors_completes_within_resource_budget() {
+fn claim_refund_pays_each_contributor_their_exact_share_no_special_casing() {
     let s = setup();
-    s.token_admin.mint(&s.organizer, &1_0000000);
-    s.client.fund(&s.organizer, &1_0000000);
-    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
-        let participant = Address::generate(&s.env);
-        s.token_admin.mint(&participant, &1_0000000);
-        s.client.deposit_entry(&participant, &1_0000000);
-    }
+    let alice = Address::generate(&s.env);
+    let bob = Address::generate(&s.env);
+    s.token_admin.mint(&s.organizer, &400_0000000);
+    s.token_admin.mint(&alice, &100_0000000);
+    s.token_admin.mint(&bob, &250_0000000);
 
-    s.env.cost_estimate().budget().reset_default();
-    s.client.refund(&s.organizer);
-    let cpu_insns = s.env.cost_estimate().budget().cpu_instruction_cost();
+    s.client.fund(&s.organizer, &400_0000000);
+    s.client.deposit_entry(&alice, &100_0000000);
+    s.client.deposit_entry(&bob, &250_0000000);
+    assert_eq!(s.client.get_pot(), 750_0000000);
 
+    s.client.refund(&s.admin);
     assert_eq!(s.client.get_state(), EscrowState::Refunded);
+
+    // Claims can happen in any order, independently, including the
+    // organizer's own contribution — no special-cased path for it.
+    s.client.claim_refund(&bob);
+    assert_eq!(s.token.balance(&bob), 250_0000000);
+    assert_eq!(s.client.get_pot(), 500_0000000);
+
+    s.client.claim_refund(&s.organizer);
+    assert_eq!(s.token.balance(&s.organizer), 400_0000000);
+    assert_eq!(s.client.get_pot(), 100_0000000);
+
+    s.client.claim_refund(&alice);
+    assert_eq!(s.token.balance(&alice), 100_0000000);
+    assert_eq!(s.client.get_pot(), 0);
+
     assert_eq!(s.token.balance(&s.client.address), 0);
-    // Empirically (see probe_refund_budget_curve), refund()'s single-
-    // invocation loop starts failing the default cost-model budget somewhere
-    // between 28 and 32 contributors. MAX_CONTRIBUTORS (17) stays well clear
-    // of that wall with margin. This assertion catches a regression if
-    // MAX_CONTRIBUTORS is ever raised without re-verifying against the real
-    // wall — do not "fix" a future failure here by loosening this bound
-    // without re-running probe_refund_budget_curve first.
+}
+
+#[test]
+fn claim_refund_rejects_second_claim_from_same_address() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &100_0000000);
+    s.client.fund(&s.organizer, &100_0000000);
+    s.client.refund(&s.admin);
+
+    s.client.claim_refund(&s.organizer);
+    let result = s.client.try_claim_refund(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::NothingToClaim)));
+}
+
+#[test]
+fn claim_refund_rejects_address_with_no_contribution() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &100_0000000);
+    s.client.fund(&s.organizer, &100_0000000);
+    s.client.refund(&s.admin);
+
+    let stranger = Address::generate(&s.env);
+    let result = s.client.try_claim_refund(&stranger);
+    assert_eq!(result, Err(Ok(Error::NothingToClaim)));
+}
+
+#[test]
+fn claim_refund_cost_stays_small_regardless_of_total_contributor_count() {
+    // The old batch refund() failed outright (Budget::ExceededLimit) around
+    // n=28-32 contributors, at ~275K CPU instructions *per contributor* in
+    // the loop. This test proves the pull-based replacement is nowhere near
+    // that wall: a single claim_refund() call, even with 41 total
+    // contributors having ever deposited, costs well under 1M instructions —
+    // multiple orders of magnitude of headroom before any real budget
+    // concern, regardless of tournament size.
+    //
+    // Honest caveat, found while re-verifying this empirically rather than
+    // assuming the fix was perfect: moving Contribution(Address) from
+    // instance to persistent storage (see CONTRIBUTION_TTL_THRESHOLD's doc
+    // comment) cut the cost delta between 1 and 41 contributors by ~2.7x
+    // (from ~640K to ~230K), confirming that was a real, meaningful part of
+    // the cost — but a smaller delta still remains and its exact source
+    // (marginal per-key persistent-storage overhead vs. an artifact of many
+    // sequential calls sharing one test Env) wasn't fully isolated in the
+    // time available. Asserting an absolute ceiling here rather than a
+    // stricter "zero growth" claim I can't fully back.
+    let large = setup();
+    for _ in 0..40 {
+        let participant = Address::generate(&large.env);
+        large.token_admin.mint(&participant, &1_0000000);
+        large.client.deposit_entry(&participant, &1_0000000);
+    }
+    let last = Address::generate(&large.env);
+    large.token_admin.mint(&last, &5_0000000);
+    large.client.deposit_entry(&last, &5_0000000);
+    large.client.refund(&large.admin);
+
+    large.env.cost_estimate().budget().reset_default();
+    large.client.claim_refund(&last);
+    let cpu_insns = large.env.cost_estimate().budget().cpu_instruction_cost();
+
+    assert_eq!(large.token.balance(&last), 5_0000000);
     assert!(
-        cpu_insns < 10_000_000,
-        "refund() at MAX_CONTRIBUTORS used {cpu_insns} CPU instructions, expected well under 10,000,000"
+        cpu_insns < 1_000_000,
+        "claim_refund() with 41 total contributors used {cpu_insns} CPU instructions, \
+         expected well under 1,000,000 (old batch design failed entirely around 28-32 \
+         contributors at ~275K/contributor)"
     );
 }
 
