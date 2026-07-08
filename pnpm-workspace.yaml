@@ -2,3 +2,15 @@ packages:
   - "apps/*"
   - "services/*"
   - "packages/*"
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  blake-hash: true
+  bufferutil: true
+  esbuild: true
+  prisma: true
+  protobufjs: true
+  secp256k1: true
+  tiny-secp256k1: true
+  usb: true
+  utf-8-validate: true

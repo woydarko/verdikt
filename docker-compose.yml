@@ -8,7 +8,15 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-verdikt}
       POSTGRES_DB: ${POSTGRES_DB:-verdikt}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Host port defaults to 5433, not Postgres' standard 5432: a machine
+      # running this compose file may already have a native PostgreSQL
+      # install/service bound to 5432 on the host (observed on this dev
+      # machine — a Windows `postgresql-x64-18` service silently intercepted
+      # every host->container connection attempt, causing a genuine-looking
+      # but misleading 28P01 auth-failure that had nothing to do with
+      # Docker, Prisma, or these credentials). The container's own internal
+      # port stays 5432; only the host-side publish port changes.
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - verdikt_postgres_data:/var/lib/postgresql/data
     healthcheck:

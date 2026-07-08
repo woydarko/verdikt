@@ -1,0 +1,222 @@
+// PRD Section 6: off-chain application data. Authoritative fund state lives
+// on-chain (contracts/escrow) and is referenced here by escrow_contract_id
+// and tx hashes only — see Section 6.1's on-chain/off-chain split.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  user
+  organizer
+  admin
+}
+
+enum PrizeModel {
+  organizer_funded
+  entry_fee
+}
+
+enum TournamentStatus {
+  draft
+  open
+  in_progress
+  completed
+  cancelled
+}
+
+enum ParticipantStatus {
+  registered
+  eliminated
+  winner
+}
+
+enum MatchStatus {
+  pending
+  reported
+  disputed
+  resolved
+  confirmed
+}
+
+enum DisputeStatus {
+  open
+  ai_reviewed
+  escalated
+  resolved
+}
+
+// Deviation from PRD 6.2's literal escrow_events.event_type list
+// (init|fund|entry|lock|dispute_hold|distribute|refund|settle): the actual
+// deployed contract (VK-6/7/8, verified on Testnet in VK-10) emits
+// WinnersSet as its own event, and split the original single "refund" event
+// into Refunded (trigger only, no funds moved) and RefundClaimed (one per
+// contributor's individual pull) — see VK-8's pull-based refund redesign.
+// There is no separate "settle" event; Distributed already marks
+// settlement. This enum mirrors what the contract actually emits rather
+// than the PRD's original (pre-redesign) list.
+enum EscrowEventType {
+  init
+  fund
+  entry
+  lock
+  dispute_hold
+  winners_set
+  distribute
+  refund_opened
+  refund_claimed
+}
+
+model User {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stellarPublicKey String   @unique @map("stellar_public_key") @db.VarChar(56)
+  displayName      String?  @map("display_name") @db.VarChar(60)
+  role             UserRole @default(user)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  organizedTournaments Tournament[]
+  participations       Participant[]
+  filedDisputes         Dispute[]     @relation("FiledDisputes")
+  resolvedDisputes      Dispute[]     @relation("ResolvedDisputes")
+  auditLogs             AuditLog[]
+
+  @@map("users")
+}
+
+model Tournament {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizerId       String           @map("organizer_id") @db.Uuid
+  organizer         User             @relation(fields: [organizerId], references: [id])
+  title             String           @db.VarChar(120)
+  game              String           @db.VarChar(60)
+  maxParticipants   Int              @map("max_participants")
+  prizeModel        PrizeModel       @map("prize_model")
+  entryFeeAmount    Decimal?         @map("entry_fee_amount") @db.Decimal(20, 7)
+  assetCode         String           @map("asset_code") @db.VarChar(12)
+  prizeSplits       Json             @map("prize_splits")
+  escrowContractId  String?          @map("escrow_contract_id") @db.VarChar(56)
+  status            TournamentStatus @default(draft)
+  startTime         DateTime?        @map("start_time")
+  disputeWindowSecs Int              @default(1800) @map("dispute_window_secs")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  participants Participant[]
+  matches      Match[]
+  escrowEvents EscrowEvent[]
+
+  @@index([status])
+  @@map("tournaments")
+}
+
+model Participant {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId String            @map("tournament_id") @db.Uuid
+  tournament   Tournament        @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  userId       String            @map("user_id") @db.Uuid
+  user         User              @relation(fields: [userId], references: [id])
+  seed         Int?
+  entryTxHash  String?           @map("entry_tx_hash") @db.VarChar(64)
+  status       ParticipantStatus @default(registered)
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  matchesAsA         Match[] @relation("ParticipantA")
+  matchesAsB         Match[] @relation("ParticipantB")
+  reportedInMatches  Match[] @relation("ReportedWinner")
+  confirmedInMatches Match[] @relation("ConfirmedWinner")
+
+  @@unique([tournamentId, userId])
+  @@index([tournamentId])
+  @@map("participants")
+}
+
+model Match {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId      String      @map("tournament_id") @db.Uuid
+  tournament        Tournament  @relation(fields: [tournamentId], references: [id])
+  round             Int
+  slot              Int
+  participantAId    String?     @map("participant_a_id") @db.Uuid
+  participantA      Participant? @relation("ParticipantA", fields: [participantAId], references: [id])
+  participantBId    String?     @map("participant_b_id") @db.Uuid
+  participantB      Participant? @relation("ParticipantB", fields: [participantBId], references: [id])
+  reportedWinnerId  String?     @map("reported_winner_id") @db.Uuid
+  reportedWinner    Participant? @relation("ReportedWinner", fields: [reportedWinnerId], references: [id])
+  confirmedWinnerId String?     @map("confirmed_winner_id") @db.Uuid
+  confirmedWinner   Participant? @relation("ConfirmedWinner", fields: [confirmedWinnerId], references: [id])
+  score             String?     @db.VarChar(20)
+  evidenceUrl       String?     @map("evidence_url")
+  status            MatchStatus @default(pending)
+  reportedAt        DateTime?   @map("reported_at")
+  nextMatchId       String?     @map("next_match_id") @db.Uuid
+  nextMatch         Match?      @relation("MatchProgression", fields: [nextMatchId], references: [id])
+  previousMatches   Match[]     @relation("MatchProgression")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  disputes Dispute[]
+
+  @@index([tournamentId, round])
+  @@map("matches")
+}
+
+model Dispute {
+  id                    String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matchId               String        @map("match_id") @db.Uuid
+  match                 Match         @relation(fields: [matchId], references: [id])
+  filedBy               String        @map("filed_by") @db.Uuid
+  filedByUser           User          @relation("FiledDisputes", fields: [filedBy], references: [id])
+  reason                String
+  evidenceUrls          Json          @map("evidence_urls")
+  aiRecommendedWinnerId String?       @map("ai_recommended_winner_id") @db.Uuid
+  aiConfidence          Decimal?      @map("ai_confidence") @db.Decimal(4, 3)
+  aiRationale           String?       @map("ai_rationale")
+  needsHumanReview      Boolean       @default(false) @map("needs_human_review")
+  status                DisputeStatus @default(open)
+  resolvedBy            String?       @map("resolved_by") @db.Uuid
+  resolvedByUser        User?         @relation("ResolvedDisputes", fields: [resolvedBy], references: [id])
+  createdAt             DateTime      @default(now()) @map("created_at")
+  resolvedAt            DateTime?     @map("resolved_at")
+
+  @@index([status])
+  @@map("disputes")
+}
+
+/// Indexer mirror (VK-21) of on-chain escrow contract events (PRD 8.3).
+model EscrowEvent {
+  id               String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId     String          @map("tournament_id") @db.Uuid
+  tournament       Tournament      @relation(fields: [tournamentId], references: [id])
+  escrowContractId String          @map("escrow_contract_id") @db.VarChar(56)
+  eventType        EscrowEventType @map("event_type")
+  amount           Decimal?        @db.Decimal(20, 7)
+  fromAddress      String?         @map("from_address") @db.VarChar(56)
+  toAddress        String?         @map("to_address") @db.VarChar(56)
+  txHash           String          @map("tx_hash") @db.VarChar(64)
+  ledger           BigInt
+  createdAt        DateTime        @default(now()) @map("created_at")
+
+  @@index([txHash])
+  @@index([tournamentId])
+  @@map("escrow_events")
+}
+
+model AuditLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  actor      User?    @relation(fields: [actorId], references: [id])
+  action     String   @db.VarChar(60)
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id") @db.Uuid
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("audit_logs")
+}

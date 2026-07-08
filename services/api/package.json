@@ -4,13 +4,24 @@
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
   "scripts": {
     "dev": "echo \"VK-12: Fastify server not yet implemented\" && exit 0",
     "typecheck": "tsc --noEmit",
-    "db:migrate": "echo \"VK-4: Prisma schema not yet implemented\" && exit 0",
-    "db:seed": "echo \"VK-4: Prisma schema not yet implemented\" && exit 0"
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:seed": "prisma db seed",
+    "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@prisma/client": "^6.1.0",
     "@verdikt/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "prisma": "^6.1.0",
+    "tsx": "^4.19.2"
   }
 }
