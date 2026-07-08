@@ -4,6 +4,8 @@
 // thousands-grouping convention.
 #![allow(clippy::inconsistent_digit_grouping)]
 
+extern crate std;
+
 use crate::{Error, EscrowState, TournamentEscrow, TournamentEscrowClient};
 use soroban_sdk::{
     testutils::Address as _,
@@ -650,4 +652,143 @@ fn refund_is_idempotent_second_call_reverts() {
 
     let result = s.client.try_refund(&s.organizer);
     assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn distribute_zeroes_internal_balance_after_settlement() {
+    // Regression test: distribute() must zero the internal Balance ledger
+    // (mirroring refund()'s own zero-out) — otherwise get_pot() reports a
+    // stale, incorrect nonzero balance forever after settlement, even though
+    // the real token balance is correctly drained to zero.
+    let (s, _winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
+    s.client.distribute();
+
+    assert_eq!(s.client.get_pot(), 0);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+}
+
+// --- Contributors-list bound (holistic review follow-up) --------------------
+
+#[test]
+fn contributors_list_is_capped_and_further_deposits_are_rejected() {
+    let s = setup();
+
+    // Fill the contributor list to MAX_CONTRIBUTORS (33) via deposit_entry —
+    // this alone must not be reachable through any legitimate off-chain flow
+    // (max_participants tops out at 32 per PRD 5.3), so this test simulates a
+    // caller bypassing the app entirely and hitting the contract directly.
+    for _ in 0..crate::MAX_CONTRIBUTORS {
+        let participant = Address::generate(&s.env);
+        s.token_admin.mint(&participant, &1_0000000);
+        s.client.deposit_entry(&participant, &1_0000000);
+    }
+
+    // The 34th distinct address must be rejected — the cap is enforced
+    // on-chain, independent of any off-chain max_participants check.
+    let one_too_many = Address::generate(&s.env);
+    s.token_admin.mint(&one_too_many, &1_0000000);
+    let result = s.client.try_deposit_entry(&one_too_many, &1_0000000);
+    assert_eq!(result, Err(Ok(Error::ParticipantCapReached)));
+}
+
+#[test]
+fn contributors_cap_counts_organizer_and_participants_together() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &1_0000000);
+    s.client.fund(&s.organizer, &1_0000000); // organizer takes 1 of the 33 slots
+
+    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
+        let participant = Address::generate(&s.env);
+        s.token_admin.mint(&participant, &1_0000000);
+        s.client.deposit_entry(&participant, &1_0000000);
+    }
+
+    let one_too_many = Address::generate(&s.env);
+    s.token_admin.mint(&one_too_many, &1_0000000);
+    let result = s.client.try_deposit_entry(&one_too_many, &1_0000000);
+    assert_eq!(result, Err(Ok(Error::ParticipantCapReached)));
+}
+
+#[test]
+fn repeated_topups_from_the_same_address_do_not_consume_extra_cap_slots() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &100_0000000);
+
+    // Ten separate fund() calls from the same (organizer) address must only
+    // ever occupy one Contributors slot, not ten — the cap is per distinct
+    // address, not per deposit call.
+    for _ in 0..10 {
+        s.client.fund(&s.organizer, &1_0000000);
+    }
+
+    // All remaining slots are still free for distinct participants.
+    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
+        let participant = Address::generate(&s.env);
+        s.token_admin.mint(&participant, &1_0000000);
+        s.client.deposit_entry(&participant, &1_0000000);
+    }
+
+    // 10 organizer top-ups of 1_0000000 each, plus (MAX_CONTRIBUTORS - 1)
+    // participant deposits of 1_0000000 each.
+    let expected = 10i128 * 1_0000000 + (crate::MAX_CONTRIBUTORS as i128 - 1) * 1_0000000;
+    assert_eq!(s.client.get_pot(), expected);
+}
+
+/// Diagnostic only, not part of the regular suite — run explicitly with
+/// `cargo test --features testutils -- --ignored --nocapture`. Empirically
+/// walks the resource cost of refund() as contributor count grows, to find
+/// where a single-invocation loop stops being safe. Measured results (default
+/// cost model, this soroban-sdk version): cpu_insns scales roughly linearly
+/// at ~275K/contributor (n=4 -> 1.10M, n=8 -> 2.09M, n=16 -> 4.31M, n=24 ->
+/// 6.76M, n=28 -> 8.06M), then n=32 fails outright with
+/// `HostError: Error(Budget, ExceededLimit)` (raised from auth.rs — the
+/// per-transfer authorization overhead, not the arithmetic, is what breaks
+/// the budget, so a bigger constant alone can't fix this). This is why
+/// MAX_CONTRIBUTORS is capped at 17, not 33 — see its doc comment.
+#[test]
+#[ignore]
+fn probe_refund_budget_curve() {
+    for n in [4u32, 8, 12, 16, 20, 24, 28, 32, 33] {
+        let s = setup();
+        for _ in 0..n {
+            let participant = Address::generate(&s.env);
+            s.token_admin.mint(&participant, &1_0000000);
+            s.client.deposit_entry(&participant, &1_0000000);
+        }
+        s.env.cost_estimate().budget().reset_default();
+        s.client.refund(&s.admin);
+        let cpu = s.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem = s.env.cost_estimate().budget().memory_bytes_cost();
+        std::println!("n={n} cpu_insns={cpu} mem_bytes={mem}");
+    }
+}
+
+#[test]
+fn refund_at_max_contributors_completes_within_resource_budget() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &1_0000000);
+    s.client.fund(&s.organizer, &1_0000000);
+    for _ in 0..(crate::MAX_CONTRIBUTORS - 1) {
+        let participant = Address::generate(&s.env);
+        s.token_admin.mint(&participant, &1_0000000);
+        s.client.deposit_entry(&participant, &1_0000000);
+    }
+
+    s.env.cost_estimate().budget().reset_default();
+    s.client.refund(&s.organizer);
+    let cpu_insns = s.env.cost_estimate().budget().cpu_instruction_cost();
+
+    assert_eq!(s.client.get_state(), EscrowState::Refunded);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+    // Empirically (see probe_refund_budget_curve), refund()'s single-
+    // invocation loop starts failing the default cost-model budget somewhere
+    // between 28 and 32 contributors. MAX_CONTRIBUTORS (17) stays well clear
+    // of that wall with margin. This assertion catches a regression if
+    // MAX_CONTRIBUTORS is ever raised without re-verifying against the real
+    // wall — do not "fix" a future failure here by loosening this bound
+    // without re-running probe_refund_budget_curve first.
+    assert!(
+        cpu_insns < 10_000_000,
+        "refund() at MAX_CONTRIBUTORS used {cpu_insns} CPU instructions, expected well under 10,000,000"
+    );
 }

@@ -112,7 +112,30 @@ pub enum Error {
     WinnersNotSet = 11,
     DisputeHoldActive = 12,
     NotInDisputeHold = 13,
+    ParticipantCapReached = 14,
 }
+
+/// Hard ceiling on distinct contributor addresses (organizer + entry-fee
+/// payers combined). refund() iterates the full contributor list — and
+/// performs one real token transfer per entry — in a single invocation, so
+/// this cap is what keeps that loop bounded regardless of what any caller
+/// does (PRD 4.1.1 "unbounded loops"), independent of the off-chain
+/// max_participants check in the Participation API (VK-13): the contract
+/// cannot assume every deposit_entry() call arrived via that API.
+///
+/// KNOWN LIMITATION, flagged for a product/architecture decision rather than
+/// silently patched: empirical testing (see
+/// `probe_refund_budget_curve`/`refund_at_max_contributors_completes_within_resource_budget`
+/// in test.rs) shows refund()'s per-transfer auth/resource overhead means a
+/// single-invocation loop exceeds Soroban's default cost-model budget
+/// somewhere between 28 and 32 contributors — i.e. this design cannot safely
+/// support PRD 5.3's largest bracket size (32 participants) in one
+/// transaction. 17 (16 participants + 1 organizer slot) is set here as an
+/// interim SAFE ceiling — well clear of the observed failure point — rather
+/// than shipping unsafe support for 32. The real fix is architectural (batch
+/// refund() across multiple calls with a resume cursor, or flip to a
+/// pull-based per-contributor claim), not a bigger constant.
+const MAX_CONTRIBUTORS: u32 = 17;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -466,11 +489,15 @@ impl TournamentEscrow {
         let first = payouts.get(0).ok_or(Error::InvalidWinners)?;
         payouts.set(0, first.checked_add(dust).ok_or(Error::Overflow)?);
 
-        // Checks-effects-interactions: settle state before any transfer, per
-        // PRD 4.1.1 — so even though Soroban's execution model doesn't allow
-        // classic EVM-style reentrancy, the escrow can never be observed in
-        // Distributable state with funds already partially paid out.
+        // Checks-effects-interactions: settle state and zero the internal
+        // ledger before any transfer, per PRD 4.1.1 — so even though
+        // Soroban's execution model doesn't allow classic EVM-style
+        // reentrancy, the escrow can never be observed in Distributable
+        // state with funds already partially paid out, and get_pot() can
+        // never report a stale nonzero balance after settlement (mirrors
+        // refund()'s same zero-out step).
         env.storage().instance().set(&DataKey::State, &EscrowState::Settled);
+        env.storage().instance().set(&DataKey::Balance, &0i128);
 
         let token_client = token::Client::new(&env, &asset);
         let contract_address = env.current_contract_address();
@@ -535,16 +562,27 @@ impl TournamentEscrow {
 
     /// Transfers `amount` of the escrow's asset from `from` into this
     /// contract, then updates balance and per-contributor totals using
-    /// checked arithmetic. Checks-effects-interactions: the token transfer
-    /// (interaction) happens first here deliberately because it is the only
-    /// fallible external call and we want it to revert the whole transaction
-    /// on failure before any state is persisted; the balance/contribution
-    /// writes that follow are local storage effects, not further external
-    /// calls, so there is no reentrancy exposure from ordering them after.
+    /// checked arithmetic. Checks-effects-interactions: the contributor-cap
+    /// check happens before the token transfer (fail fast, no wasted
+    /// transfer on a doomed call); the transfer happens before the
+    /// balance/contribution storage writes because it is the only fallible
+    /// external call and we want it to revert the whole transaction on
+    /// failure before any state is persisted — the storage writes that
+    /// follow are local effects, not further external calls, so there is no
+    /// reentrancy exposure from ordering them after.
     fn receive_deposit(env: &Env, from: &Address, amount: i128) -> Result<(), Error> {
+        let key = DataKey::Contribution(from.clone());
+        let prior: i128 = env.storage().instance().get(&key).unwrap_or(0i128);
+        let is_new_contributor = prior == 0;
+
+        let mut contributors: Vec<Address> =
+            env.storage().instance().get(&DataKey::Contributors).unwrap_or(Vec::new(env));
+        if is_new_contributor && contributors.len() >= MAX_CONTRIBUTORS {
+            return Err(Error::ParticipantCapReached);
+        }
+
         let asset: Address =
             env.storage().instance().get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
-
         let token_client = token::Client::new(env, &asset);
         let contract_address = env.current_contract_address();
         token_client.transfer(from, &contract_address, &amount);
@@ -553,15 +591,13 @@ impl TournamentEscrow {
         let new_balance = balance.checked_add(amount).ok_or(Error::Overflow)?;
         env.storage().instance().set(&DataKey::Balance, &new_balance);
 
-        let key = DataKey::Contribution(from.clone());
-        let prior: i128 = env.storage().instance().get(&key).unwrap_or(0i128);
-        if prior == 0 {
+        if is_new_contributor {
             // First deposit from this address — record it in the contributor
             // list so refund() can enumerate everyone to pay back. Storage
             // has no "list all keys matching a pattern" query, so this list
-            // is the only way to iterate contributors later.
-            let mut contributors: Vec<Address> =
-                env.storage().instance().get(&DataKey::Contributors).unwrap_or(Vec::new(env));
+            // is the only way to iterate contributors later. Capped above at
+            // MAX_CONTRIBUTORS, so this list (and therefore refund()'s loop)
+            // can never grow unbounded.
             contributors.push_back(from.clone());
             env.storage().instance().set(&DataKey::Contributors, &contributors);
         }
