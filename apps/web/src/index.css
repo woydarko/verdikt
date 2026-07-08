@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+/* Verdikt design system — navy/gold, gavel-and-seal motif (PRD Section 12.2, VK-24). */
+@theme {
+  --color-verdikt-navy-950: #060e1f;
+  --color-verdikt-navy-900: #0b1d3a;
+  --color-verdikt-navy-800: #142c54;
+  --color-verdikt-navy-700: #1d3d70;
+  --color-verdikt-gold-600: #a9821c;
+  --color-verdikt-gold-500: #c9a227;
+  --color-verdikt-gold-400: #d9bb52;
+  --color-verdikt-gold-300: #e8d38a;
+  --color-verdikt-ink-50: #f7f8fa;
+  --color-verdikt-ink-200: #dfe3ea;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-verdikt-navy-950 text-verdikt-ink-50 font-sans antialiased;
+  }
+}

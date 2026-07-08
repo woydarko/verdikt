@@ -4,10 +4,30 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "echo \"VK-24: Vite app not yet scaffolded\" && exit 0",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@verdikt/shared": "workspace:*"
+    "@creit.tech/stellar-wallets-kit": "^1.7.5",
+    "@tanstack/react-query": "^5.62.0",
+    "@verdikt/shared": "workspace:*",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "tailwind-merge": "^2.5.5",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.0",
+    "vite": "^6.0.5"
   }
 }
