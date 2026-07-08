@@ -4,8 +4,9 @@
 //! State machine (PRD Section 8.1): Funding -> Locked -> (DisputeHold <-> Locked)
 //! -> Distributable -> Settled, with an alternate Funding/Locked -> Refunding ->
 //! Refunded path for cancellation. VK-6 implements init, fund, deposit_entry,
-//! and the Funding -> Locked transition (lock). VK-7 (this addition) implements
-//! set_winners, mark_distributable, and distribute. Refund lands in VK-8.
+//! and the Funding -> Locked transition (lock). VK-7 implements set_winners,
+//! mark_distributable, and distribute. VK-8 (this addition) implements
+//! set_dispute_hold (the Locked <-> DisputeHold toggle) and refund.
 //!
 //! Funding -> Locked is an explicit, organizer/admin-gated transition via
 //! lock() only. fund()/deposit_entry() never transition state themselves, even
@@ -81,6 +82,19 @@ pub struct Distributed {
     pub fee: i128,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeHoldSet {
+    pub flag: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refunded {
+    pub payees: Vec<Address>,
+    pub amounts: Vec<i128>,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -97,6 +111,7 @@ pub enum Error {
     InvalidWinners = 10,
     WinnersNotSet = 11,
     DisputeHoldActive = 12,
+    NotInDisputeHold = 13,
 }
 
 #[contracttype]
@@ -125,6 +140,7 @@ pub enum DataKey {
     PlatformFeeBps,
     FeeRecipient,
     Winners,
+    Contributors,
 }
 
 #[contract]
@@ -255,6 +271,91 @@ impl TournamentEscrow {
         env.storage().instance().set(&DataKey::State, &EscrowState::Locked);
 
         Locked { balance }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Toggle the dispute guard. Admin-only. flag=true transitions
+    /// Locked -> DisputeHold (rejects if not currently Locked — a second
+    /// concurrent dispute doesn't need a second hold, the guard is already
+    /// up); flag=false transitions DisputeHold -> Locked (rejects if not
+    /// currently on hold). While on hold, mark_distributable() (and
+    /// therefore distribute()) is blocked — see DisputeHoldActive.
+    pub fn set_dispute_hold(env: Env, caller: Address, flag: bool) -> Result<(), Error> {
+        caller.require_auth();
+
+        let admin = Self::require_admin(&env)?;
+        if caller != admin {
+            return Err(Error::Unauthorized);
+        }
+
+        let current = Self::current_state(&env)?;
+        if flag {
+            if current != EscrowState::Locked {
+                return Err(Error::InvalidStateTransition);
+            }
+            env.storage().instance().set(&DataKey::State, &EscrowState::DisputeHold);
+        } else {
+            if current != EscrowState::DisputeHold {
+                return Err(Error::NotInDisputeHold);
+            }
+            env.storage().instance().set(&DataKey::State, &EscrowState::Locked);
+        }
+
+        DisputeHoldSet { flag }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Pre-start cancellation. Callable by the organizer or admin while the
+    /// escrow is still Funding or Locked (PRD 8.1's alternate path) — not
+    /// once a dispute hold, distribution, or an earlier refund/settlement
+    /// has happened. Returns each contributor exactly what they put in
+    /// (organizer's own fund() deposits included) and transitions to
+    /// Refunded. Bounded by contributor count, which is bounded by
+    /// max_participants (8/16/32 per PRD 5.3) — no unbounded-loop risk.
+    pub fn refund(env: Env, caller: Address) -> Result<(), Error> {
+        caller.require_auth();
+
+        let organizer = Self::require_organizer(&env)?;
+        let admin = Self::require_admin(&env)?;
+        if caller != organizer && caller != admin {
+            return Err(Error::Unauthorized);
+        }
+
+        let current = Self::current_state(&env)?;
+        if current != EscrowState::Funding && current != EscrowState::Locked {
+            return Err(Error::InvalidStateTransition);
+        }
+
+        let storage = env.storage().instance();
+        let asset: Address = storage.get(&DataKey::Asset).ok_or(Error::NotInitialized)?;
+        let contributors: Vec<Address> =
+            storage.get(&DataKey::Contributors).unwrap_or(Vec::new(&env));
+
+        let mut payees: Vec<Address> = Vec::new(&env);
+        let mut amounts: Vec<i128> = Vec::new(&env);
+        for contributor in contributors.iter() {
+            let key = DataKey::Contribution(contributor.clone());
+            let amount: i128 = storage.get(&key).unwrap_or(0i128);
+            if amount > 0 {
+                payees.push_back(contributor.clone());
+                amounts.push_back(amount);
+            }
+        }
+
+        // Checks-effects-interactions: settle state and zero the ledger
+        // before any transfer, mirroring distribute()'s ordering.
+        env.storage().instance().set(&DataKey::State, &EscrowState::Refunded);
+        env.storage().instance().set(&DataKey::Balance, &0i128);
+
+        let token_client = token::Client::new(&env, &asset);
+        let contract_address = env.current_contract_address();
+        for (payee, amount) in payees.iter().zip(amounts.iter()) {
+            token_client.transfer(&contract_address, &payee, &amount);
+        }
+
+        Refunded { payees, amounts }.publish(&env);
 
         Ok(())
     }
@@ -454,6 +555,16 @@ impl TournamentEscrow {
 
         let key = DataKey::Contribution(from.clone());
         let prior: i128 = env.storage().instance().get(&key).unwrap_or(0i128);
+        if prior == 0 {
+            // First deposit from this address — record it in the contributor
+            // list so refund() can enumerate everyone to pay back. Storage
+            // has no "list all keys matching a pattern" query, so this list
+            // is the only way to iterate contributors later.
+            let mut contributors: Vec<Address> =
+                env.storage().instance().get(&DataKey::Contributors).unwrap_or(Vec::new(env));
+            contributors.push_back(from.clone());
+            env.storage().instance().set(&DataKey::Contributors, &contributors);
+        }
         let new_contribution = prior.checked_add(amount).ok_or(Error::Overflow)?;
         env.storage().instance().set(&key, &new_contribution);
 

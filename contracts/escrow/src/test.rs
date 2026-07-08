@@ -508,3 +508,146 @@ fn distribute_is_permissionless_no_auth_required() {
 
     assert_eq!(s.client.get_state(), EscrowState::Settled);
 }
+
+// --- VK-8: set_dispute_hold / refund ----------------------------------------
+
+#[test]
+fn set_dispute_hold_rejects_non_admin() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let result = s.client.try_set_dispute_hold(&s.organizer, &true);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn set_dispute_hold_true_requires_locked_state() {
+    let s = setup(); // still Funding
+    let result = s.client.try_set_dispute_hold(&s.admin, &true);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn set_dispute_hold_toggles_locked_and_dispute_hold() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    s.client.set_dispute_hold(&s.admin, &true);
+    assert_eq!(s.client.get_state(), EscrowState::DisputeHold);
+
+    s.client.set_dispute_hold(&s.admin, &false);
+    assert_eq!(s.client.get_state(), EscrowState::Locked);
+}
+
+#[test]
+fn set_dispute_hold_false_rejects_when_not_on_hold() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    let result = s.client.try_set_dispute_hold(&s.admin, &false);
+    assert_eq!(result, Err(Ok(Error::NotInDisputeHold)));
+}
+
+#[test]
+fn mark_distributable_blocked_while_dispute_hold_active() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+    let winners = vec![&s.env, s.organizer.clone(), s.organizer.clone(), s.organizer.clone()];
+    s.client.set_winners(&s.admin, &winners);
+    s.client.set_dispute_hold(&s.admin, &true);
+
+    let result = s.client.try_mark_distributable(&s.admin);
+    assert_eq!(result, Err(Ok(Error::DisputeHoldActive)));
+
+    // Clearing the hold unblocks it again.
+    s.client.set_dispute_hold(&s.admin, &false);
+    s.client.mark_distributable(&s.admin);
+    assert_eq!(s.client.get_state(), EscrowState::Distributable);
+}
+
+#[test]
+fn refund_rejects_unauthorized_caller() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &500_0000000);
+    s.client.fund(&s.organizer, &500_0000000);
+
+    let stranger = Address::generate(&s.env);
+    let result = s.client.try_refund(&stranger);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn refund_rejects_once_distributable() {
+    let (s, _winners) = setup_distributable(DEFAULT_COMMITTED_AMOUNT);
+    let result = s.client.try_refund(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn refund_returns_exact_contributions_from_funding_state() {
+    let s = setup();
+    let alice = Address::generate(&s.env);
+    let bob = Address::generate(&s.env);
+    s.token_admin.mint(&s.organizer, &400_0000000);
+    s.token_admin.mint(&alice, &100_0000000);
+    s.token_admin.mint(&bob, &250_0000000);
+
+    s.client.fund(&s.organizer, &400_0000000);
+    s.client.deposit_entry(&alice, &100_0000000);
+    s.client.deposit_entry(&bob, &250_0000000);
+    assert_eq!(s.client.get_pot(), 750_0000000);
+
+    s.client.refund(&s.admin);
+
+    assert_eq!(s.client.get_state(), EscrowState::Refunded);
+    assert_eq!(s.client.get_pot(), 0);
+    // Each payer gets back exactly what they put in — full balance restored.
+    assert_eq!(s.token.balance(&s.organizer), 400_0000000);
+    assert_eq!(s.token.balance(&alice), 100_0000000);
+    assert_eq!(s.token.balance(&bob), 250_0000000);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+}
+
+#[test]
+fn refund_allowed_from_locked_state_by_organizer() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+
+    s.client.refund(&s.organizer);
+
+    assert_eq!(s.client.get_state(), EscrowState::Refunded);
+    assert_eq!(s.token.balance(&s.organizer), s.committed_amount);
+}
+
+#[test]
+fn refund_rejects_while_dispute_hold_active() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.lock(&s.organizer);
+    s.client.set_dispute_hold(&s.admin, &true);
+
+    let result = s.client.try_refund(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
+
+#[test]
+fn refund_is_idempotent_second_call_reverts() {
+    let s = setup();
+    s.token_admin.mint(&s.organizer, &s.committed_amount);
+    s.client.fund(&s.organizer, &s.committed_amount);
+    s.client.refund(&s.organizer);
+
+    let result = s.client.try_refund(&s.organizer);
+    assert_eq!(result, Err(Ok(Error::InvalidStateTransition)));
+}
