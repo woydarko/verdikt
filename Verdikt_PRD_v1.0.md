@@ -324,8 +324,10 @@ MVP, and everything else is roadmap:
 
 **Out of scope (roadmap):** automated cheat detection, game-API result
 ingestion, multiple bracket formats (double-elim, round-robin, Swiss),
-mainnet + fiat cash-out/anchors, native mobile apps, and full KYC. These
-are named in the roadmap section, not built for MVP.
+mainnet + fiat cash-out/anchors, native mobile apps, full KYC, and a
+non-admin-dependent timeout/escalation mechanism for an escrow stuck in
+DisputeHold (accepted residual risk for MVP/Testnet — see Section 4.1.1
+and 4.8). These are named in the roadmap section, not built for MVP.
 
 # 2. Tech Stack
 
@@ -537,9 +539,16 @@ wallets with on-chain proof.
 
 ## 3.7 Cancellation / Refund (pre-start)
 
-- If the organizer cancels before IN_PROGRESS, escrow → REFUNDING → the
-  contract returns each entry fee to its payer and any organizer deposit
-  to the organizer. \[CHAIN\]
+- If the organizer cancels before IN_PROGRESS, escrow → REFUNDED,
+  opening a claim window. \[CHAIN\] Refund is claim-based, not automatic:
+  each entry-fee payer and the organizer (if they used fund()) each
+  submit their own claim transaction to withdraw their own
+  contribution — the cancel action itself moves no funds. (Deliberate
+  design: a single call paying every contributor was found to exceed
+  Soroban's resource budget above ~28-32 contributors, which would not
+  have safely supported this PRD's largest bracket size of 32; see
+  Section 8.2.) The UI surfaces a "claim your refund" action per
+  affected user rather than a single all-at-once "refunded" state.
 
 - After IN_PROGRESS begins, cancellation follows a defined policy (e.g.,
   admin-only, documented in roadmap) to prevent abuse.
@@ -565,7 +574,7 @@ Follow this checklist.
 | Unauthorized access                 | Only organizer/admin may fund, cancel, or trigger distribution; only contract logic may move funds. | Enforce require_auth on the caller for privileged functions; store admin & organizer addresses at init; every state transition checks the caller.                                                                |
 | Front-running / result manipulation | An actor could try to trigger distribution before disputes settle.                                  | Contract refuses distribution unless state = DISTRIBUTABLE and dispute_guard = false; the guard is set by authorized backend/admin only.                                                                         |
 | Rounding / dust leakage             | Percentage splits may not divide evenly.                                                            | Compute integer splits deterministically; assign remainder (dust) to a defined rank (e.g., 1st) so sum(payouts)+fee == pot exactly.                                                                              |
-| Griefing via stuck state            | A never-resolved dispute could lock funds forever.                                                  | Admin-gated timeout/escalation path to force-resolve after a max window; documented and access-controlled.                                                                                                       |
+| Griefing via stuck state            | A never-resolved dispute could lock funds forever.                                                  | admin can clear a dispute hold unilaterally at any time (`set_dispute_hold(false)`), and can always cancel from Funding/Locked via `refund()`. **Known accepted residual risk (MVP/Testnet):** there is no independent, non-admin ledger-time-based timeout — if the admin key is lost or unavailable while a hold is active, funds cannot be recovered (`refund()`/`claim_refund()` are not reachable from DisputeHold). Accepted for this phase because the admin key is the team's own hackathon/operator key, not exposed to a large user base, and because adding a timeout mechanism means new state and new invariants to prove exactly when the contract has already produced two real bugs from similar additions — see Section 4.8 and the post-hackathon roadmap (VK-41, timeout/escalation mechanism) for the proper fix. |
 | Fake winners / amount mismatch      | Distribution to wrong recipient or wrong amount.                                                    | Contract validates that recipients and amounts equal the recorded winners and committed splits; reject otherwise.                                                                                                |
 | Uninitialized / double-init         | Re-initializing an escrow could reset ownership.                                                    | init() is idempotent-guarded: reverts if already initialized.                                                                                                                                                    |
 
@@ -586,13 +595,18 @@ Follow this checklist.
 - Distribution is idempotent: a second call after SETTLED reverts (no
   double payout).
 
-- Refund path returns exactly what each payer contributed.
+- Refund path (claim-based — see Section 8.2) returns exactly what each
+  payer contributed; each contributor claims their own share
+  individually rather than the contract paying everyone in one batch.
 
 - No unbounded loops that could exceed resource limits with large
-  participant counts.
+  participant counts. (This is why refund is claim-based rather than a
+  single call that pays every contributor: an earlier batch design was
+  empirically measured to exceed Soroban's default resource budget
+  around 28-32 contributors — see Section 8.2.)
 
 - Events are emitted for every state change (funding, lock,
-  dispute-hold, distribute, refund).
+  dispute-hold, distribute, refund-opened, refund-claimed).
 
 - Contract deployed to Testnet and exercised by the integration test
   harness before demo.
@@ -717,6 +731,17 @@ Follow this checklist.
 - Because escrow is non-custodial of keys and funds are governed by
   contract state, the worst-case off-chain compromise cannot directly
   drain user funds without the contract's state guards being satisfied.
+
+- **Known accepted residual risk (MVP/Testnet):** if the admin key is
+  lost or becomes unavailable while an escrow is in DisputeHold, there
+  is currently no path to recover those funds — `set_dispute_hold`
+  (clear) is admin-only and there is no independent, ledger-time-based
+  timeout that lets anyone force a resolution. This is accepted for
+  the hackathon/MVP phase because the admin key is the team's own
+  operator key (not exposed to end users), and is tracked as a
+  post-hackathon roadmap item (a proper timeout/escalation mechanism)
+  rather than built now — see Section 4.1.1's "Griefing via stuck
+  state" row.
 
 ## 4.9 Dependency & Supply-Chain Security
 
@@ -1080,7 +1105,9 @@ per-wallet unless noted.
 | POST       | /tournaments — create (returns unsigned funding tx)           | body: { title, game, maxParticipants, prizeModel, entryFeeAmount?, asset, prizeSplits, startTime, disputeWindowSecs } | JWT / 10 per min                  | On-chain (init escrow) |
 | POST       | /tournaments/:id/fund/confirm — submit signed funding tx      | body: { signedXDR, idempotencyKey }                                                                                   | Role: organizer / 10 per min      | On-chain               |
 | POST       | /tournaments/:id/close-registration — lock & generate bracket | params: id                                                                                                            | Role: organizer / 10 per min      | On-chain (lock)        |
-| POST       | /tournaments/:id/cancel — cancel & refund (pre-start)         | params: id                                                                                                            | Role: organizer/admin / 5 per min | On-chain (refund)      |
+| POST       | /tournaments/:id/cancel — open refund claim window (pre-start), triggers contract refund() only; moves no funds | params: id | Role: organizer/admin / 5 per min | On-chain (refund trigger) |
+| POST       | /tournaments/:id/claim-refund — build unsigned claim_refund() tx for the calling user's own contribution | params: id | JWT / 10 per min | On-chain (claim) |
+| POST       | /tournaments/:id/claim-refund/confirm — submit signed claim_refund() tx | body: { signedXDR, idempotencyKey } | JWT / 10 per min | On-chain |
 
 ## 7.3 Participation
 
@@ -1139,8 +1166,11 @@ All privileged functions call require_auth.
 ## 8.1 State Machine
 
 Uninitialized → Funding → Locked → (DisputeHold ↔ Locked) →
-Distributable → Settled. Alternate: Funding/Locked → Refunding →
-Refunded (cancellation). Illegal transitions revert.
+Distributable → Settled. Alternate: Funding/Locked → Refunded
+(cancellation — see refund()/claim_refund() in Section 8.2; the
+transition is direct, with no separate observable Refunding
+sub-state, since opening the claim window moves no funds and there is
+nothing to be "in progress"). Illegal transitions revert.
 
 ## 8.2 Functions
 
@@ -1154,7 +1184,8 @@ Refunded (cancellation). Illegal transitions revert.
 | set_winners(winners\[\])                                      | admin/authorized backend                    | Record final winners per rank after results are confirmed; validated against splits length.                                                           |
 | mark_distributable()                                          | admin/authorized backend                    | Preconditions: Locked, no dispute hold, winners set → state Distributable.                                                                            |
 | distribute()                                                  | organizer/permissionless-when-distributable | Atomically transfer each rank's split (minus fee) to recorded winners and the platform fee (bps + recipient fixed at init(), not caller-supplied — see init()) to the recipient; checks-effects-interactions; state → Settled; idempotent. Safe to leave permissionless: destination and amounts are already fixed by init()/set_winners() before this is callable, so no caller can redirect funds. |
-| refund()                                                      | organizer/admin                             | Pre-start cancellation: return each contribution to its payer; state → Refunded.                                                                      |
+| refund()                                                      | organizer/admin                             | Pre-start cancellation **trigger only** — moves no funds. Opens the claim window: Funding/Locked → Refunded. |
+| claim_refund()                                                | any contributor, self-service               | Callable once Refunded. Pays the caller exactly their own recorded contribution (organizer's own fund() deposit included, no special-cased path) — no caller-supplied amount or destination, same zero-ambiguous-input property as distribute(). A second claim, or a claim from a non-contributor, reverts (NothingToClaim). **Deliberate deviation from an earlier design:** refund() originally paid every contributor in one batch call; empirical testing found that loop exceeds Soroban's default resource budget around 28-32 contributors (per-transfer authorization overhead, not the arithmetic), which could not safely support this PRD's largest bracket size (32, Section 5.3). Replaced with this pull-based claim per contributor, which costs the same regardless of tournament size. |
 | get_state() / get_pot() / get_winners()                       | view                                        | Read-only accessors for the indexer/UI.                                                                                                               |
 
 ## 8.3 Events
@@ -1173,7 +1204,10 @@ Refunded (cancellation). Illegal transitions revert.
 
 - Distributed(payouts\[\], fee)
 
-- Refunded(refunds\[\])
+- Refunded(triggered_by) — cancellation opened, no amounts yet (see
+  claim-based model in Section 8.2)
+
+- RefundClaimed(payee, amount) — emitted once per individual claim
 
 The indexer subscribes to these events and mirrors them into
 escrow_events for fast UI reads and audit.
@@ -1365,7 +1399,7 @@ M4 Distribution, M5 Hardening & Demo.
 | VK-17  | AI moderation pipeline                     | POST /disputes/:id/evaluate: gather+sanitize evidence, call Claude API with strict system prompt, parse structured verdict {winner,confidence,rationale,needsHumanReview}, store immutably. | High / ai,backend,security       | L        | VK-16       |
 | VK-18  | Dispute resolution & escalation            | Auto-apply verdict if confidence≥threshold & !needsHumanReview after review window; else escalate. POST /disputes/:id/resolve (admin) clears guard.                                         | High / backend                   | M        | VK-17       |
 | VK-19  | Distribution API                           | POST /distribute (build payout tx via contract), /distribute/confirm; preconditions: completed, no dispute hold, winners set; store per-payout tx hashes.                                   | Urgent / backend,smart-contract  | L        | VK-7,VK-15  |
-| VK-20  | Cancellation/refund API                    | POST /tournaments/:id/cancel pre-start → contract refund(); policy guard post-start (admin-only).                                                                                           | Medium / backend,smart-contract  | M        | VK-8,VK-12  |
+| VK-20  | Cancellation/refund API                    | POST /tournaments/:id/cancel pre-start → contract refund() (trigger only, moves no funds); POST /tournaments/:id/claim-refund(/confirm) → each contributor's own claim_refund() (see Section 7.2/8.2); policy guard post-start (admin-only).                                                                                           | Medium / backend,smart-contract  | M        | VK-8,VK-12  |
 | VK-21  | Indexer worker                             | Subscribe to contract events (RPC/Horizon) with ledger checkpointing; mirror into escrow_events; expose escrow state to API/UI.                                                             | High / backend,infra             | L        | VK-10       |
 | VK-22  | API security hardening                     | Fastify JSON-schema validation everywhere; per-wallet/IP rate limits (Redis) per Section 7; role authorization middleware; idempotency keys; audit logging.                                 | Urgent / security,backend        | L        | VK-12       |
 | VK-23  | Anti-fraud & anomaly flags                 | Velocity checks, collusion signals (same funding source both sides), evidence-hash reuse, AI override-rate monitor; surface to admin.                                                       | Medium / security,backend        | L        | VK-18,VK-21 |

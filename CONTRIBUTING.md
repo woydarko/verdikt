@@ -10,7 +10,7 @@
 | Docker + Compose | latest | for local Postgres/Redis (VK-2) |
 | Stellar CLI | latest | `contracts/escrow` build/deploy |
 
-## Rust toolchain on Windows — two gotchas that will otherwise cost you an afternoon
+## Rust toolchain on Windows — three gotchas that will otherwise cost you an afternoon
 
 ### 1. You need a native linker, and it is not bundled with `rustup`
 
@@ -68,6 +68,29 @@ you need to bump contract dependencies, re-verify `cargo test --features
 testutils` still compiles before committing an updated lockfile, and re-pin
 with `cargo update -p ed25519-dalek@3.0.0 --precise 2.2.0` if the resolver
 picks the broken version again.
+
+### 4. `cargo llvm-cov` doesn't work on this GNU toolchain — don't re-attempt it
+
+We wanted a real line-coverage % for `contracts/escrow` against PRD 10.1's
+"≥90%" target. `cargo-llvm-cov` installs fine, but running it fails:
+
+```
+error[E0463]: can't find crate for `profiler_builtins`
+```
+
+The `stable-x86_64-pc-windows-gnu` toolchain this repo uses (see gotcha #1
+above) does not ship the `profiler_builtins` component needed for
+`-C instrument-coverage`, and there's no `rustup component add` fix for it —
+it's a gap in how that host target's `rust-std` is packaged, not a missing
+step. Switching to MSVC just to get coverage numbers isn't worth reintroducing
+gotcha #1's whole VS Build Tools install for.
+
+If you need real coverage numbers, either run `cargo llvm-cov` on macOS/Linux
+CI (where the standard toolchain ships `profiler_builtins`), or fall back to
+a manual per-function coverage read the way VK-9 did: confirm every
+state-changing function has a happy-path test, every rejection-branch test,
+and real-token-balance assertions rather than only internal-counter checks.
+Don't re-attempt this on a Windows/GNU dev box — it's a known dead end here.
 
 ## Verifying a clean setup
 
