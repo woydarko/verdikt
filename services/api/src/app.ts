@@ -9,6 +9,7 @@ import { loadPlatformConfig } from "./tournaments/platformConfig.js";
 import { registerTournamentsRoutes } from "./tournaments/routes.js";
 import { registerParticipantsRoutes } from "./participants/routes.js";
 import { registerBracketsRoutes } from "./brackets/routes.js";
+import { registerMatchesRoutes } from "./matches/routes.js";
 
 export interface AppDeps {
   redis?: Redis;
@@ -50,6 +51,7 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
         redis,
       });
       registerBracketsRoutes(instance, { prisma, server, stellarConfig, authConfig: config });
+      registerMatchesRoutes(instance, { prisma, authConfig: config });
     },
     { prefix: "/api/v1" },
   );
