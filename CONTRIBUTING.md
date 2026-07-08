@@ -122,6 +122,29 @@ on purpose, same reasoning as `Cargo.lock`: this is Testnet only, no real
 value at stake, and having the actual deployed contract IDs and tx hashes in
 the repo is more useful than not.
 
+## Soroban RPC `getEvents` — pagination gotcha (VK-21)
+
+If you're paging through `server.getEvents(...)` results (the indexer does
+this in `services/indexer/src/stellarEvents.ts`), don't stop paging just
+because a page comes back with `events.length < limit`. The RPC node scans
+in fixed-size internal ledger chunks and returns whatever matched *that
+chunk* — a chunk can legitimately contain zero matching events even when
+real matches exist later, well before the actual chain tip. Confirmed live
+against Testnet: a real historical event set was silently truncated after
+the first empty chunk before this was caught.
+
+The reliable way to know you've actually reached the tip is to decode the
+returned `cursor` (it encodes the scanned-through ledger in its high bits —
+`Number(BigInt(cursor.split("-")[0]) >> 32n)`) and keep paging until that
+ledger reaches `latestLedger` from the response. See `cursorLedger()` /
+`fetchContractEvents()` for the implementation.
+
+Separately: `startLedger` has to fall within the RPC node's retention
+window, but that window keeps sliding forward every ~5s — even the exact
+`oldestLedger` value from one rejection can be stale by the time a retry
+using it goes out. `fetchContractEvents()` retries a few times with a small
+forward buffer rather than assuming one retry is enough.
+
 ## Verifying a clean setup
 
 ```bash

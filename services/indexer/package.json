@@ -5,10 +5,19 @@
   "type": "module",
   "main": "./src/index.ts",
   "scripts": {
-    "dev": "echo \"VK-21: Indexer worker not yet implemented\" && exit 0",
-    "typecheck": "tsc --noEmit"
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
-    "@verdikt/shared": "workspace:*"
+    "@stellar/stellar-sdk": "^16.0.1",
+    "@verdikt/shared": "workspace:*",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "vitest": "^2.1.8"
   }
 }
