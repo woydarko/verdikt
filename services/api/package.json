@@ -19,11 +19,16 @@
     "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^10.2.1",
     "@prisma/client": "^6.1.0",
     "@stellar/stellar-sdk": "^16.0.1",
-    "@verdikt/shared": "workspace:*"
+    "@verdikt/shared": "workspace:*",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.2",
+    "jsonwebtoken": "^9.0.2"
   },
   "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^22.10.2",
     "prisma": "^6.1.0",
     "tsx": "^4.19.2",
