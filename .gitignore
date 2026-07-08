@@ -3,7 +3,12 @@ dist/
 build/
 .turbo/
 target/
-Cargo.lock
+
+# Cargo.lock IS committed (not ignored) for contracts/escrow: reproducible
+# builds matter for a security-critical financial contract, and we've
+# already hit a real transitive-dependency bug (ed25519-dalek 3.0.0 vs
+# rand_core) that a fresh `cargo build` would silently re-introduce without
+# a pinned lockfile. See README/CONTRIBUTING toolchain notes.
 
 .env
 .env.*

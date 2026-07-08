@@ -1,0 +1,90 @@
+# Contributing to Verdikt
+
+## Prerequisites
+
+| Tool | Version | Notes |
+|---|---|---|
+| Node.js | 20 LTS (v24 also verified working) | `pnpm` workspace at repo root |
+| pnpm | 10.x | `packageManager` pinned in root `package.json` |
+| Rust | stable, **GNU host toolchain** | see "Rust toolchain on Windows" below |
+| Docker + Compose | latest | for local Postgres/Redis (VK-2) |
+| Stellar CLI | latest | `contracts/escrow` build/deploy |
+
+## Rust toolchain on Windows — two gotchas that will otherwise cost you an afternoon
+
+### 1. You need a native linker, and it is not bundled with `rustup`
+
+`rustup`'s default Windows install assumes either Visual Studio Build Tools (MSVC)
+or a MinGW-w64 toolchain is already present — neither ships with `rustup` itself.
+Without one, even a pure `wasm32` build fails, because build-script/proc-macro
+crates (`serde_derive`, `quote`, etc. — pulled in transitively by `soroban-sdk`)
+still compile for the **host** target first.
+
+This repo uses the **GNU** host toolchain (`stable-x86_64-pc-windows-gnu`) paired
+with the WinLibs MinGW-w64 distribution, not MSVC — it's a much smaller install
+(~150–300MB vs. several GB for VS Build Tools) and needs no separate Visual Studio
+setup:
+
+```powershell
+winget install --id Rustlang.Rustup -e
+winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+rustup toolchain install stable-x86_64-pc-windows-gnu
+rustup default stable-x86_64-pc-windows-gnu
+```
+
+The repo's `rust-toolchain.toml` pins `channel = "stable-x86_64-pc-windows-gnu"`
+explicitly — do not change this back to a bare `"stable"` on Windows, since
+`rustup` will silently resolve that to whichever host triple was installed
+first (commonly MSVC), re-introducing the missing-linker failure for anyone
+who only has the GNU toolchain installed.
+
+If you're on macOS/Linux, none of this applies — a system linker (`clang`/`gcc`)
+is already present and `rustup`'s default toolchain works as-is.
+
+### 2. Target is `wasm32v1-none`, not `wasm32-unknown-unknown`
+
+Current `soroban-sdk` (26.x) refuses to build against `wasm32-unknown-unknown`
+on rustc 1.84+: that target gained `reference-types`/`multi-value` features by
+default which the Soroban VM does not yet support. `soroban-sdk`'s own build
+script panics with a clear message if you hit this — the fix is to build for
+`wasm32v1-none` instead, which is what this repo's `rust-toolchain.toml`,
+`contracts/escrow/Cargo.toml`, and CI all target:
+
+```bash
+rustup target add wasm32v1-none
+cargo build --target wasm32v1-none --release
+```
+
+Don't use `wasm32-unknown-unknown` in any new build/deploy/CI script for this
+repo — it will fail on any sufficiently recent rustc.
+
+### 3. `Cargo.lock` is committed on purpose — don't `cargo update` it casually
+
+`contracts/escrow/Cargo.lock` pins `ed25519-dalek` to `2.2.0`. Cargo's default
+resolver picks `ed25519-dalek 3.0.0` transitively via `soroban-env-host`, which
+fails to compile under the `testutils` feature (a `rand_core` 0.6 vs. 0.10
+trait mismatch — an upstream version-skew bug, not something in our code). If
+you need to bump contract dependencies, re-verify `cargo test --features
+testutils` still compiles before committing an updated lockfile, and re-pin
+with `cargo update -p ed25519-dalek@3.0.0 --precise 2.2.0` if the resolver
+picks the broken version again.
+
+## Verifying a clean setup
+
+```bash
+# Rust / contract side
+cargo fmt --check
+cargo clippy --target wasm32v1-none --release -- -D warnings
+cargo clippy --all-targets --features testutils -- -D warnings
+cargo test --features testutils
+cargo build --target wasm32v1-none --release
+
+# Node / TS side
+pnpm install
+pnpm exec eslint .
+pnpm exec prettier --check .
+pnpm -r --if-present run typecheck
+```
+
+All of the above must pass before opening a PR (see VK-3 for the CI pipeline
+that enforces this automatically).
