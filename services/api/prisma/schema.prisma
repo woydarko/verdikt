@@ -85,6 +85,7 @@ model User {
   filedDisputes         Dispute[]     @relation("FiledDisputes")
   resolvedDisputes      Dispute[]     @relation("ResolvedDisputes")
   auditLogs             AuditLog[]
+  refundClaims          RefundClaim[]
 
   @@map("users")
 }
@@ -118,6 +119,7 @@ model Tournament {
   participants Participant[]
   matches      Match[]
   escrowEvents EscrowEvent[]
+  refundClaims RefundClaim[]
 
   @@index([status])
   @@map("tournaments")
@@ -218,6 +220,25 @@ model EscrowEvent {
   @@index([txHash])
   @@index([tournamentId])
   @@map("escrow_events")
+}
+
+/// PRD 3.7/VK-20: off-chain mirror of who has pulled their own claim_refund()
+/// after a cancellation opens the claim window. Deliberately keyed by
+/// (tournamentId, userId) rather than living on the Participant row — the
+/// organizer is also a contributor (via fund()) for ORGANIZER_FUNDED
+/// tournaments but has no Participant row at all, so a per-participant
+/// column can't represent every possible claimant uniformly.
+model RefundClaim {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tournamentId String     @map("tournament_id") @db.Uuid
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  userId       String     @map("user_id") @db.Uuid
+  user         User       @relation(fields: [userId], references: [id])
+  txHash       String     @map("tx_hash") @db.VarChar(64)
+  claimedAt    DateTime   @default(now()) @map("claimed_at")
+
+  @@unique([tournamentId, userId])
+  @@map("refund_claims")
 }
 
 model AuditLog {

@@ -16,6 +16,7 @@ import {
   TournamentValidationError,
 } from "./service.js";
 import { buildDistribution, confirmDistribution } from "./distribution.js";
+import { buildClaimRefund, cancelTournament, confirmClaimRefund } from "./refund.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "./errors.js";
 import { withIdempotency } from "./idempotency.js";
 import type { PlatformConfig } from "./platformConfig.js";
@@ -199,6 +200,71 @@ export function registerTournamentsRoutes(app: FastifyInstance, deps: Tournament
           req.body.idempotencyKey,
           () =>
             confirmDistribution(
+              { prisma, server, stellarConfig },
+              {
+                tournamentId: req.params.id,
+                callerId: req.user!.sub,
+                callerPubkey: req.user!.pubkey,
+                signedXDR: req.body.signedXDR,
+              },
+            ),
+        );
+        return { data: result };
+      } catch (err) {
+        if (sendKnownError(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/tournaments/:id/cancel",
+    { preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      try {
+        const result = await cancelTournament(
+          { prisma, server, stellarConfig, adminKeypair },
+          { tournamentId: req.params.id, callerId: req.user.sub, callerRole: req.user.role },
+        );
+        return { data: result };
+      } catch (err) {
+        if (sendKnownError(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/tournaments/:id/claim-refund",
+    { preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      try {
+        const result = await buildClaimRefund(
+          { prisma, server, stellarConfig },
+          { tournamentId: req.params.id, callerId: req.user.sub, callerPubkey: req.user.pubkey },
+        );
+        return { data: result };
+      } catch (err) {
+        if (sendKnownError(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { signedXDR: string; idempotencyKey: string } }>(
+    "/tournaments/:id/claim-refund/confirm",
+    { schema: { body: fundConfirmBodySchema }, preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      try {
+        const result = await withIdempotency(
+          redis,
+          `claim-refund-confirm:${req.params.id}:${req.user.sub}`,
+          req.body.idempotencyKey,
+          () =>
+            confirmClaimRefund(
               { prisma, server, stellarConfig },
               {
                 tournamentId: req.params.id,
