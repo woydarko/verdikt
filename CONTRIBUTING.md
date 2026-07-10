@@ -158,6 +158,24 @@ window, but that window keeps sliding forward every ~5s — even the exact
 using it goes out. `fetchContractEvents()` retries a few times with a small
 forward buffer rather than assuming one retry is enough.
 
+## `services/api/.env` isn't loaded by every integration test the same way (VK-17)
+
+Integration test files (`src/**/*.integration.test.ts`) were relying on
+`.env` loading as an *incidental side effect* of constructing a
+`PrismaClient()` — `@prisma/client`'s runtime bundles its own `dotenv`
+call, which happens to populate the whole `.env` file into `process.env`,
+not just `DATABASE_URL`. A test file with no Prisma import at all (e.g.
+`aiModeration.integration.test.ts`, which only calls an external AI API and
+never touches the database) got a genuinely empty `process.env` as a
+result — confirmed live: `OPENROUTER_API_KEY` read as `undefined` even
+though it was set correctly in `.env`, purely because that one file never
+happened to construct a `PrismaClient`.
+
+Fixed with an explicit `setupFiles: ["./vitest.setup.integration.ts"]` in
+`vitest.integration.config.ts` (that file just does `import "dotenv/config"`)
+so `.env` loading no longer depends on which unrelated modules a given test
+file happens to import.
+
 ## Verifying a clean setup
 
 ```bash

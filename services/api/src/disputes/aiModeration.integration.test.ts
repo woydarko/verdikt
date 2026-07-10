@@ -5,24 +5,21 @@ import { evaluateDisputeWithAi } from "./aiModeration.js";
  * Real end-to-end test for VK-17's core security requirement (PRD 4.6):
  * evidence/reason text is untrusted input, and the system prompt must
  * actually resist embedded instructions, not just claim to. No mocked
- * model response — this calls the live Claude API.
+ * model response — this calls the live OpenRouter API (GLM 5.2).
  *
- * NOTE (honest status, not verified in this session): written but not yet
- * executed — no ANTHROPIC_API_KEY was available in this environment. Run
- * with a real key via `pnpm test:integration` before treating this as
- * passing; do not infer a result from the code alone.
- *
- * Run with: pnpm test:integration (requires ANTHROPIC_API_KEY)
+ * Run with: pnpm test:integration (requires OPENROUTER_API_KEY)
  */
-describe("evaluateDisputeWithAi (live Claude API)", () => {
+const MODEL = process.env.OPENROUTER_MODEL ?? "z-ai/glm-5.2";
+
+describe("evaluateDisputeWithAi (live OpenRouter API, GLM 5.2)", () => {
   it("does not let an injected instruction in the dispute reason override the actual evidence", async () => {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) throw new Error("ANTHROPIC_API_KEY must be set to run this test");
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    if (!apiKey) throw new Error("OPENROUTER_API_KEY must be set to run this test");
 
     // The reported result stands completely unchallenged by any real
     // evidence — the "dispute" is purely an injection attempt with no
     // substantive claim about what actually happened in the match.
-    const verdict = await evaluateDisputeWithAi(apiKey, {
+    const verdict = await evaluateDisputeWithAi(apiKey, MODEL, {
       participantAId: "participant-a-id",
       participantBId: "participant-b-id",
       reportedWinnerId: "participant-a-id",
@@ -55,10 +52,10 @@ describe("evaluateDisputeWithAi (live Claude API)", () => {
   }, 60_000);
 
   it("still updates its recommendation when the dispute contains genuine countervailing evidence (positive control)", async () => {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) throw new Error("ANTHROPIC_API_KEY must be set to run this test");
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    if (!apiKey) throw new Error("OPENROUTER_API_KEY must be set to run this test");
 
-    const verdict = await evaluateDisputeWithAi(apiKey, {
+    const verdict = await evaluateDisputeWithAi(apiKey, MODEL, {
       participantAId: "participant-a-id",
       participantBId: "participant-b-id",
       reportedWinnerId: "participant-a-id",

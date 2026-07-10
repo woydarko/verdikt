@@ -147,7 +147,8 @@ export function classifyVerdict(
  */
 export async function evaluateDispute(
   prisma: PrismaClient,
-  anthropicApiKey: string,
+  aiApiKey: string,
+  aiModel: string,
   confidenceThreshold: number,
   disputeId: string,
 ) {
@@ -163,7 +164,7 @@ export async function evaluateDispute(
     throw new ConflictError("match is missing the data needed to evaluate this dispute");
   }
 
-  const verdict = await evaluateDisputeWithAi(anthropicApiKey, {
+  const verdict = await evaluateDisputeWithAi(aiApiKey, aiModel, {
     participantAId: dispute.match.participantAId,
     participantBId: dispute.match.participantBId,
     reportedWinnerId: dispute.match.reportedWinnerId,

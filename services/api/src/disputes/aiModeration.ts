@@ -1,7 +1,9 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import OpenAI from "openai";
+import { zodResponseFormat } from "openai/helpers/zod";
 import { z } from "zod";
 import { sanitizeEvidenceText, sanitizeEvidenceUrls } from "./sanitize.js";
+
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 /**
  * PRD 3.5 / 4.6 / 2.2.3: "the AI recommends; it never holds signing keys.
@@ -17,8 +19,17 @@ import { sanitizeEvidenceText, sanitizeEvidenceUrls } from "./sanitize.js";
  * characters and caps length (cheap attacks), and this system prompt
  * explicitly instructs the model to treat tagged evidence blocks as data,
  * never as instructions — see the adversarial-injection test in
- * aiModeration.test.ts, which asserts the actual recommendation isn't
- * hijacked by injected text.
+ * aiModeration.integration.test.ts, which asserts the actual recommendation
+ * isn't hijacked by injected text.
+ *
+ * Provider: OpenRouter (OpenAI-compatible chat completions API), model
+ * z-ai/glm-5.2 — decided explicitly by the user, trading the Anthropic SDK's
+ * zero-rework path for GLM 5.2 via their own OpenRouter account. The
+ * structural-enum guarantee on recommendedWinnerId and the sanitize-then-tag
+ * defense are provider-agnostic properties of this module's design, but
+ * this specific model's actual injection-resistance is what the adversarial
+ * integration test verifies — the property was never "Claude-specific" in
+ * the abstract, but the concrete test result before this swap was.
  */
 const SYSTEM_PROMPT = `You are Verdikt's dispute moderation assistant. You review evidence from an esports match dispute and recommend which participant actually won.
 
@@ -74,9 +85,10 @@ Which participant actually won? Set recommendedWinnerId to exactly "${input.part
 
 export async function evaluateDisputeWithAi(
   apiKey: string,
+  model: string,
   input: ModerationInput,
 ): Promise<ModerationVerdict> {
-  const client = new Anthropic({ apiKey });
+  const client = new OpenAI({ apiKey, baseURL: OPENROUTER_BASE_URL });
 
   const sanitized = {
     participantAId: input.participantAId,
@@ -91,7 +103,8 @@ export async function evaluateDisputeWithAi(
   // Building the enum from the real participant ids (rather than a bare
   // z.string()) is a structural guarantee, not just a post-hoc check: the
   // model literally cannot return any value other than one of these two
-  // ids — the API rejects a non-conforming response before it reaches us.
+  // ids — a non-conforming response fails client-side schema validation
+  // before evaluateDispute() ever sees it.
   const VerdictSchema = z.object({
     recommendedWinnerId: z.enum([sanitized.participantAId, sanitized.participantBId]),
     confidence: z.number().min(0).max(1),
@@ -99,17 +112,38 @@ export async function evaluateDisputeWithAi(
     needsHumanReview: z.boolean(),
   });
 
-  const response = await client.messages.parse({
-    model: "claude-opus-4-8",
+  // Not using the SDK's .parse() convenience helper: it does a raw
+  // JSON.parse() on message.content and throws before this code gets a
+  // chance to intervene. Verified empirically against the live API (not
+  // assumed): GLM 5.2 via OpenRouter sometimes wraps its JSON in a
+  // ```json ... ``` markdown fence even with response_format: json_schema
+  // requested, which broke .parse()'s strict raw-JSON parse. Stripping a
+  // fence defensively, then validating with the Zod schema explicitly, is
+  // both more robust to this and no weaker a guarantee — the enum
+  // constraint on recommendedWinnerId is enforced by VerdictSchema.parse()
+  // either way, not by the SDK helper.
+  const completion = await client.chat.completions.create({
+    model,
     max_tokens: 2048,
-    thinking: { type: "adaptive" },
-    system: SYSTEM_PROMPT,
-    messages: [{ role: "user", content: buildUserMessage(sanitized) }],
-    output_config: { format: zodOutputFormat(VerdictSchema) },
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: buildUserMessage(sanitized) },
+    ],
+    response_format: zodResponseFormat(VerdictSchema, "dispute_verdict"),
   });
 
-  if (!response.parsed_output) {
-    throw new Error("AI moderation response did not parse against the verdict schema");
+  const rawContent = completion.choices[0]?.message.content;
+  if (!rawContent) {
+    throw new Error("AI moderation response had no content");
   }
-  return response.parsed_output;
+  const fenceMatch = rawContent.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+  const jsonText = fenceMatch ? fenceMatch[1]! : rawContent;
+
+  let candidate: unknown;
+  try {
+    candidate = JSON.parse(jsonText);
+  } catch {
+    throw new Error(`AI moderation response was not valid JSON: ${rawContent.slice(0, 200)}`);
+  }
+  return VerdictSchema.parse(candidate);
 }

@@ -137,7 +137,8 @@ export function registerDisputesRoutes(app: FastifyInstance, deps: DisputesRoute
       try {
         const dispute = await evaluateDispute(
           prisma,
-          aiConfig.anthropicApiKey,
+          aiConfig.openRouterApiKey,
+          aiConfig.model,
           aiConfig.confidenceThreshold,
           req.params.id,
         );

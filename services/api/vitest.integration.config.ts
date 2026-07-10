@@ -8,6 +8,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["src/**/*.integration.test.ts"],
+    // Explicit .env loading (not just a side effect of some test files
+    // happening to construct a PrismaClient, which bundles its own dotenv
+    // load) — a test file with no Prisma import, like
+    // aiModeration.integration.test.ts, was silently getting an empty
+    // process.env otherwise. See CONTRIBUTING.md.
+    setupFiles: ["./vitest.setup.integration.ts"],
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },
