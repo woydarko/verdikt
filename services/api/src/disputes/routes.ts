@@ -6,13 +6,15 @@ import type { AuthConfig } from "../auth/config.js";
 import { requireAuth } from "../auth/middleware.js";
 import type { StellarConfig } from "../stellar/config.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../tournaments/errors.js";
-import { DisputeValidationError, fileDispute, getDisputeById } from "./service.js";
+import { DisputeValidationError, evaluateDispute, fileDispute, getDisputeById } from "./service.js";
+import type { AiConfig } from "./aiConfig.js";
 
 export interface DisputesRouteDeps {
   prisma: PrismaClient;
   server: rpc.Server;
   stellarConfig: StellarConfig;
   authConfig: AuthConfig;
+  aiConfig: AiConfig;
 }
 
 function sendKnownError(reply: { code: (n: number) => { send: (b: unknown) => void } }, err: unknown): boolean {
@@ -78,7 +80,7 @@ function serializeDispute(d: {
 }
 
 export function registerDisputesRoutes(app: FastifyInstance, deps: DisputesRouteDeps): void {
-  const { prisma, server, stellarConfig, authConfig } = deps;
+  const { prisma, server, stellarConfig, authConfig, aiConfig } = deps;
   const adminKeypair = Keypair.fromSecret(process.env.STELLAR_BACKEND_SECRET!);
   const auth = requireAuth(authConfig);
 
@@ -98,6 +100,28 @@ export function registerDisputesRoutes(app: FastifyInstance, deps: DisputesRoute
           },
         );
         reply.code(201);
+        return { data: serializeDispute(dispute) };
+      } catch (err) {
+        if (sendKnownError(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/disputes/:id/evaluate",
+    { preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      // PRD 7.5: Role system/admin — no service-account mechanism exists yet
+      // (VK-38's observability/scheduling infra is unbuilt), so this is
+      // gated to the admin role for now; a future scheduled caller can use
+      // the same endpoint once that infra exists.
+      if (req.user.role !== "admin") {
+        return reply.code(403).send({ error: { code: "FORBIDDEN", message: "admin role required" } });
+      }
+      try {
+        const dispute = await evaluateDispute(prisma, aiConfig.anthropicApiKey, req.params.id);
         return { data: serializeDispute(dispute) };
       } catch (err) {
         if (sendKnownError(reply, err)) return;

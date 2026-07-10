@@ -8,7 +8,7 @@
     "seed": "tsx prisma/seed.ts"
   },
   "scripts": {
-    "dev": "echo \"VK-12: Fastify server not yet implemented\" && exit 0",
+    "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
@@ -19,13 +19,15 @@
     "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.110.0",
     "@fastify/rate-limit": "^10.2.1",
     "@prisma/client": "^6.1.0",
     "@stellar/stellar-sdk": "^16.0.1",
     "@verdikt/shared": "workspace:*",
     "fastify": "^5.2.0",
     "ioredis": "^5.4.2",
-    "jsonwebtoken": "^9.0.2"
+    "jsonwebtoken": "^9.0.2",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.7",

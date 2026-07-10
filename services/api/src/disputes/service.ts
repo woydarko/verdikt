@@ -5,6 +5,7 @@ import type { StellarConfig } from "../stellar/config.js";
 import { buildSetDisputeHoldTx, readEscrowState } from "../stellar/escrowContract.js";
 import { signAndSubmit } from "../stellar/txService.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../tournaments/errors.js";
+import { evaluateDisputeWithAi } from "./aiModeration.js";
 
 export class DisputeValidationError extends Error {
   constructor(
@@ -113,4 +114,53 @@ export async function fileDispute(deps: FileDisputeDeps, params: FileDisputePara
 
 export async function getDisputeById(prisma: PrismaClient, disputeId: string) {
   return prisma.dispute.findUnique({ where: { id: disputeId } });
+}
+
+/**
+ * PRD 3.5 / VK-17: gathers both sides of the dispute — the organizer's
+ * originally reported result (match.reportedWinnerId/score/evidenceUrl)
+ * and the disputer's claim (dispute.reason/evidenceUrls) — sanitizes them,
+ * and calls the AI moderator for a structured verdict. Stored immutably:
+ * once a dispute has been evaluated it is never re-evaluated (a fresh
+ * dispute row would be needed for that, which isn't this ticket's
+ * concern). Does NOT apply the verdict or touch the escrow guard — that's
+ * VK-18's resolve step, a separate admin-authorized action.
+ */
+export async function evaluateDispute(
+  prisma: PrismaClient,
+  anthropicApiKey: string,
+  disputeId: string,
+) {
+  const dispute = await prisma.dispute.findUnique({
+    where: { id: disputeId },
+    include: { match: true },
+  });
+  if (!dispute) throw new NotFoundError(`dispute not found: ${disputeId}`);
+  if (dispute.status !== "open") {
+    throw new ConflictError(`dispute has already been evaluated (status: ${dispute.status})`);
+  }
+  if (!dispute.match.participantAId || !dispute.match.participantBId || !dispute.match.reportedWinnerId) {
+    throw new ConflictError("match is missing the data needed to evaluate this dispute");
+  }
+
+  const verdict = await evaluateDisputeWithAi(anthropicApiKey, {
+    participantAId: dispute.match.participantAId,
+    participantBId: dispute.match.participantBId,
+    reportedWinnerId: dispute.match.reportedWinnerId,
+    score: dispute.match.score ?? "(not recorded)",
+    reportEvidenceUrl: dispute.match.evidenceUrl,
+    disputeReason: dispute.reason,
+    disputeEvidenceUrls: dispute.evidenceUrls as string[],
+  });
+
+  return prisma.dispute.update({
+    where: { id: disputeId },
+    data: {
+      aiRecommendedWinnerId: verdict.recommendedWinnerId,
+      aiConfidence: verdict.confidence,
+      aiRationale: verdict.rationale,
+      needsHumanReview: verdict.needsHumanReview,
+      status: "ai_reviewed",
+    },
+  });
 }
