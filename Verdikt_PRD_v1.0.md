@@ -405,10 +405,10 @@ model, using the OpenAI-compatible `openai` SDK instead of
 `@anthropic-ai/sdk`. The server-side-only guarantee, the sanitize-before-
 prompt step, and the immutable-logging behavior described above are
 unchanged — only the model provider and client library differ. The
-provenance of the credential used for this swap (who supplied the
-OpenRouter API key now in `services/api/.env`) is being confirmed
-directly with the project owner as of this note; this section will be
-amended if that review changes the outcome.
+OpenRouter API key now in `services/api/.env` was supplied directly by
+the project owner into the Claude Code session that performed this
+swap (confirmed 2026-07-10) — not sourced from or exposed to any other
+party.
 
 # 3. Application Flow
 
