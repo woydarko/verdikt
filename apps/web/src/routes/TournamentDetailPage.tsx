@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiFetch, ApiError } from "@/lib/apiClient";
+import { matchStatusClassName } from "@/lib/matchStatus";
 import { walletKit } from "@/lib/wallet";
 import { useAuthStore } from "@/stores/authStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -335,7 +336,9 @@ export function TournamentDetailPage() {
                             {" vs "}
                             {m.participantB ? m.participantB.displayName ?? shortPubkey(m.participantB.pubkey) : "TBD"}
                           </span>
-                          <Badge variant="outline">{m.status}</Badge>
+                          <Badge variant="outline" className={matchStatusClassName(m.status)}>
+                            {m.status}
+                          </Badge>
                         </Link>
                       ))}
                   </div>

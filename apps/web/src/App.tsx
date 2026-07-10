@@ -1,9 +1,7 @@
-import { useEffect } from "react";
 import { Link, Route, Routes } from "react-router-dom";
 import { Gavel } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConnectWalletModal } from "@/components/ConnectWalletModal";
-import { apiFetch, ApiError } from "@/lib/apiClient";
 import { walletKit } from "@/lib/wallet";
 import { useAuthStore } from "@/stores/authStore";
 import { useWalletStore } from "@/stores/walletStore";
@@ -15,53 +13,18 @@ import { MatchDetailPage } from "@/routes/MatchDetailPage";
 import { ProfilePage } from "@/routes/ProfilePage";
 import { AdminPage } from "@/routes/AdminPage";
 
-interface RefreshResponse {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-}
-
-// Module-level, not component state: this bootstrap is conceptually
-// "run once when the app boots," not tied to a component instance's
-// render lifecycle. React StrictMode's dev-only mount->cleanup->mount
-// double-invoke was firing two real /auth/refresh requests with the same
-// (single-use, rotating) refresh token — confirmed live: the second
-// call's 401 wiped out the session the first call had just successfully
-// restored, even with a same-tick `cancelled` flag guard (the flag only
-// stops the component from *acting* on a stale response, it doesn't
-// stop the redundant network call from being sent at all). A guard that
-// outlives the component's own mount/unmount churn is what's actually
-// needed here.
-let sessionBootstrapAttempted = false;
-
-/**
- * On load, a persisted refresh token (see authStore's partialize) restores
- * the session without asking the user to re-sign — only the short-lived
- * access token was ever dropped on reload, not the refresh token.
- */
-function useSessionBootstrap() {
-  const refreshToken = useAuthStore((s) => s.refreshToken);
-  const user = useAuthStore((s) => s.user);
-  const setSession = useAuthStore((s) => s.setSession);
-  const clearSession = useAuthStore((s) => s.clearSession);
-
-  useEffect(() => {
-    if (!refreshToken || !user) return;
-    if (sessionBootstrapAttempted) return;
-    sessionBootstrapAttempted = true;
-
-    apiFetch<RefreshResponse>("/auth/refresh", {
-      method: "POST",
-      auth: false,
-      body: { refreshToken },
-    })
-      .then((result) => setSession({ ...result, user }))
-      .catch((err) => {
-        if (err instanceof ApiError) clearSession();
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-}
+// No separate "restore session on boot" effect: authStore persists the
+// refresh token + user (see authStore's partialize), so on reload `user`
+// is already populated but `accessToken` is null. The first auth-required
+// call any page makes (e.g. GET /me/tournaments) gets a 401 for having no
+// token, which apiClient's existing tryRefresh() already handles — same
+// single-flight refresh-and-retry path as a normal token-expiry refresh.
+// An earlier version of this file had a *second*, independent bootstrap
+// effect that called /auth/refresh directly — confirmed live that it
+// raced against tryRefresh()'s own refresh (both fired for the same
+// initial page load, using the same single-use rotating refresh token),
+// and whichever lost the race cleared the session that the winner had
+// just restored. One mechanism, not two.
 
 function Header() {
   // authStore.user is the source of truth for "is there a verified session" —
@@ -103,7 +66,6 @@ function Header() {
 export function App() {
   const connectModalOpen = useUiStore((s) => s.connectModalOpen);
   const setConnectModalOpen = useUiStore((s) => s.setConnectModalOpen);
-  useSessionBootstrap();
 
   return (
     <div className="min-h-screen">
