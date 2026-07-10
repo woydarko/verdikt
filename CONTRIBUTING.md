@@ -176,6 +176,35 @@ Fixed with an explicit `setupFiles: ["./vitest.setup.integration.ts"]` in
 so `.env` loading no longer depends on which unrelated modules a given test
 file happens to import.
 
+## Frontend: two gotchas found getting VK-25 to actually render (not assumed)
+
+**`@creit.tech/stellar-wallets-kit`'s `allowAllModules()` silently kills the
+entire React mount.** It pulls in `HotWalletModule`, whose dependency chain
+(`@hot-wallet/sdk` → `@near-js/crypto` → `randombytes`) references Node's
+`global`, which doesn't exist in the browser. This throws a synchronous
+`ReferenceError` during module evaluation — before React ever calls
+`.render()` — leaving `#root` completely empty with **no visible console
+error** (confirmed live: `preview_screenshot` hung, `#root.innerHTML` was
+empty, and `preview_console_logs` showed nothing; the actual error only
+surfaced by directly `import()`-ing the module in the page's own console).
+Fixed two ways, both needed: `apps/web/src/lib/wallet.ts` scopes the kit to
+only the four wallets PRD 5.2 names (`FreighterModule`/`LobstrModule`/
+`AlbedoModule`/`xBullModule`) instead of `allowAllModules()`; and
+`apps/web/vite.config.ts` adds `define: { global: "globalThis" }`, because
+Vite pre-bundles the whole package as one opaque chunk regardless of which
+named exports are actually used, so scoping the imports alone didn't avoid
+the `HotWalletModule` code path.
+
+**`CORS_ORIGIN` existed since the scaffold but nothing ever registered a
+CORS plugin.** Every backend integration test uses `curl`-equivalent
+requests (Fastify's `.inject()` or direct HTTP), which don't enforce CORS,
+so this went unnoticed until an actual browser (`apps/web`) made the first
+real cross-origin request and got silently blocked (no
+`Access-Control-Allow-Origin` header, `fetch` failed with a generic "Failed
+to fetch" and no further detail). Fixed by registering `@fastify/cors` in
+`services/api/src/app.ts` using the `CORS_ORIGIN` env var that was already
+there, unused.
+
 ## Verifying a clean setup
 
 ```bash
