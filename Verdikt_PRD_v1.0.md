@@ -757,8 +757,13 @@ Follow this checklist.
   patterns (same funding source on both sides of a match), and abnormal
   dispute-win rates are flagged.
 
-- Evidence integrity: store hashes of submitted evidence; flag reused or
-  manipulated files.
+- Evidence integrity: **stale under the VK-34 URL-only descope (see 4.5)**
+  — Verdikt never receives the evidence file itself, only a URL string
+  pointing elsewhere, so there is no file to hash server-side. Flag
+  reused evidence by hashing the *URL string* (or noting exact URL
+  reuse across disputes) rather than file content; verifying the
+  linked file hasn't been altered at its source is out of scope until
+  real upload (roadmap, Section 1.5) exists.
 
 - AI-verdict monitoring: track AI confidence distribution and
   human-override rate to detect drift or gaming.
