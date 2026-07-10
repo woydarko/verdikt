@@ -55,6 +55,15 @@ function useCountdown(reportedAt: string | null, windowSecs: number): number | n
   return remaining;
 }
 
+function isValidUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function formatCountdown(secs: number): string {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
@@ -160,12 +169,17 @@ export function MatchDetailPage() {
   async function handleDispute() {
     if (!user) return openConnectModal();
     setError(null);
+    const evidenceUrls = disputeEvidenceUrls
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const invalidUrl = evidenceUrls.find((u) => !isValidUrl(u));
+    if (invalidUrl) {
+      setError(`"${invalidUrl}" doesn't look like a valid link (must start with http:// or https://).`);
+      return;
+    }
     setBusy(true);
     try {
-      const evidenceUrls = disputeEvidenceUrls
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
       await apiFetch(`/matches/${matchId}/dispute`, {
         method: "POST",
         body: { reason: disputeReason, evidenceUrls },
@@ -251,9 +265,18 @@ export function MatchDetailPage() {
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="evidenceUrl">Evidence URL (optional)</Label>
-            <Input id="evidenceUrl" value={reportEvidenceUrl} onChange={(e) => setReportEvidenceUrl(e.target.value)} />
+            <Input
+              id="evidenceUrl"
+              value={reportEvidenceUrl}
+              onChange={(e) => setReportEvidenceUrl(e.target.value)}
+              placeholder="https://..."
+            />
+            <p className="text-xs text-verdikt-ink-200">Paste a link to a VOD, screenshot, or scoreboard — direct upload isn't supported yet.</p>
           </div>
-          <Button onClick={handleReport} disabled={busy || !reportWinnerId || !reportScore}>
+          <Button
+            onClick={handleReport}
+            disabled={busy || !reportWinnerId || !reportScore || (!!reportEvidenceUrl && !isValidUrl(reportEvidenceUrl))}
+          >
             Submit Result
           </Button>
         </div>
@@ -267,7 +290,16 @@ export function MatchDetailPage() {
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="evidenceUrls">Evidence URLs (comma-separated)</Label>
-            <Input id="evidenceUrls" value={disputeEvidenceUrls} onChange={(e) => setDisputeEvidenceUrls(e.target.value)} />
+            <Input
+              id="evidenceUrls"
+              value={disputeEvidenceUrls}
+              onChange={(e) => setDisputeEvidenceUrls(e.target.value)}
+              placeholder="https://imgur.com/... , https://drive.google.com/..."
+            />
+            <p className="text-xs text-verdikt-ink-200">
+              Paste a link to your screenshot or video (Imgur, Google Drive, YouTube, etc.) — direct upload isn't
+              supported yet.
+            </p>
           </div>
           <Button onClick={handleDispute} disabled={busy || !disputeReason || !disputeEvidenceUrls}>
             Submit Dispute

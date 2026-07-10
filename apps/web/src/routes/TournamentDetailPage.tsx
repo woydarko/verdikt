@@ -61,6 +61,10 @@ interface DisputeData {
   resolvedAt: string | null;
 }
 
+function participantLabel(p: { pubkey: string; displayName: string | null } | null | undefined): string {
+  return p ? p.displayName ?? shortPubkey(p.pubkey) : "Unknown";
+}
+
 function statusVariant(status: string): "default" | "outline" {
   return status === "completed" || status === "confirmed" ? "default" : "outline";
 }
@@ -80,6 +84,9 @@ export function TournamentDetailPage() {
     | { kind: "busy"; label: string }
     | { kind: "review"; action: "join" | "distribute"; unsignedXDR: string; label: string }
   >({ kind: "idle" });
+  const [resolveOverrides, setResolveOverrides] = useState<Record<string, string>>({});
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [resolveError, setResolveError] = useState<string | null>(null);
 
   const tournamentQuery = useQuery({
     queryKey: ["tournament", id],
@@ -228,6 +235,27 @@ export function TournamentDetailPage() {
     }
   }
 
+  async function handleResolveDispute(disputeId: string, status: string) {
+    setResolveError(null);
+    setResolvingId(disputeId);
+    try {
+      const winnerId = resolveOverrides[disputeId];
+      if (status === "escalated" && !winnerId) {
+        throw new Error("Select a winner to override this escalated dispute.");
+      }
+      await apiFetch(`/disputes/${disputeId}/resolve`, {
+        method: "POST",
+        body: winnerId ? { winnerId } : {},
+      });
+      queryClient.invalidateQueries({ queryKey: ["disputes", id] });
+      invalidateAll();
+    } catch (err) {
+      setResolveError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Failed to resolve dispute.");
+    } finally {
+      setResolvingId(null);
+    }
+  }
+
   const canJoin = tournament.status === "open" && !isParticipant && !isOrganizer;
   const canCloseRegistration = isOrganizer && tournament.status === "open";
   const canCancel = isOrganizer && (tournament.status === "open" || tournament.status === "in_progress");
@@ -373,20 +401,76 @@ export function TournamentDetailPage() {
             <p className="text-verdikt-ink-200">No disputes filed.</p>
           ) : (
             <div className="flex flex-col gap-3">
-              {disputes.map((d) => (
-                <div key={d.id} className="rounded-md border border-verdikt-navy-700 p-4">
-                  <div className="mb-1 flex items-center justify-between">
-                    <Badge variant="outline">{d.status}</Badge>
-                    {d.aiConfidence && (
-                      <span className="text-xs text-verdikt-ink-200">AI confidence: {d.aiConfidence}</span>
+              {resolveError && <p className="text-sm text-verdikt-red-400">{resolveError}</p>}
+              {disputes.map((d) => {
+                const match = matches.find((m) => m.id === d.matchId);
+                const isResolvable = d.status === "ai_reviewed" || d.status === "escalated";
+                const canAdminResolve = user.role === "admin" && isResolvable;
+                return (
+                  <div key={d.id} className="rounded-md border border-verdikt-navy-700 p-4">
+                    <div className="mb-1 flex items-center justify-between">
+                      <Badge variant="outline" className={matchStatusClassName(d.status)}>
+                        {d.status}
+                      </Badge>
+                      {d.aiConfidence && (
+                        <span className="text-xs text-verdikt-ink-200">AI confidence: {d.aiConfidence}</span>
+                      )}
+                    </div>
+                    {match && (
+                      <Link to={`/t/${id}/m/${match.id}`} className="text-xs text-verdikt-gold-400 underline">
+                        Round {match.round}: {participantLabel(match.participantA)} vs {participantLabel(match.participantB)}
+                      </Link>
+                    )}
+                    <p className="mt-2 text-sm">{d.reason}</p>
+                    {d.aiRationale && (
+                      <p className="mt-2 text-xs text-verdikt-ink-200">
+                        AI recommends:{" "}
+                        {d.aiRecommendedWinnerId === match?.participantA?.id
+                          ? participantLabel(match?.participantA)
+                          : d.aiRecommendedWinnerId === match?.participantB?.id
+                            ? participantLabel(match?.participantB)
+                            : "—"}{" "}
+                        — {d.aiRationale}
+                        {d.needsHumanReview && " (flagged for human review)"}
+                      </p>
+                    )}
+                    {d.status === "resolved" && match?.confirmedWinnerId && (
+                      <p className="mt-2 text-sm text-verdikt-green-500">
+                        Final outcome:{" "}
+                        {match.confirmedWinnerId === match.participantA?.id
+                          ? participantLabel(match.participantA)
+                          : participantLabel(match.participantB)}
+                      </p>
+                    )}
+                    {canAdminResolve && match && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-verdikt-navy-800 pt-3">
+                        {d.status === "escalated" && (
+                          <select
+                            value={resolveOverrides[d.id] ?? ""}
+                            onChange={(e) => setResolveOverrides((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                            className="h-8 rounded-md border border-verdikt-navy-700 bg-verdikt-navy-900 px-2 text-xs"
+                          >
+                            <option value="">Override winner…</option>
+                            {match.participantA && (
+                              <option value={match.participantA.id}>{participantLabel(match.participantA)}</option>
+                            )}
+                            {match.participantB && (
+                              <option value={match.participantB.id}>{participantLabel(match.participantB)}</option>
+                            )}
+                          </select>
+                        )}
+                        <Button
+                          size="sm"
+                          disabled={resolvingId === d.id}
+                          onClick={() => handleResolveDispute(d.id, d.status)}
+                        >
+                          {d.status === "escalated" ? "Override & Resolve" : "Confirm AI Verdict"}
+                        </Button>
+                      </div>
                     )}
                   </div>
-                  <p className="text-sm">{d.reason}</p>
-                  {d.aiRationale && (
-                    <p className="mt-2 text-xs text-verdikt-ink-200">AI rationale: {d.aiRationale}</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </TabsContent>
