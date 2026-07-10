@@ -329,8 +329,10 @@ non-admin-dependent timeout/escalation mechanism for an escrow stuck in
 DisputeHold (accepted residual risk for MVP/Testnet — see Section 4.1.1
 and 4.8), a slot-reservation fix for the ENTRY_FEE join-capacity race
 at confirm time (accepted residual risk for MVP/Testnet — see Section
-3.3), and prize ranks beyond 2nd place (accepted limitation for MVP —
-see Section 3.6). These are named in the roadmap section, not built for MVP.
+3.3), prize ranks beyond 2nd place (accepted limitation for MVP — see
+Section 3.6), and real object storage for evidence with signed/expiring
+URLs (accepted limitation for MVP — evidence is URL-only, see Section
+4.5). These are named in the roadmap section, not built for MVP.
 
 # 2. Tech Stack
 
@@ -705,6 +707,18 @@ Follow this checklist.
 - Sensitive fields (refresh tokens) are stored hashed, not plaintext.
   Evidence files stored in object storage with access controls and
   signed, expiring URLs.
+
+  **Known accepted limitation (MVP, VK-34):** no storage provider was
+  ever named in this PRD, and provisioning one (S3/R2/Supabase, a real
+  cloud account + bucket + credentials) this close to the hackathon
+  deadline was judged not worth the setup risk versus the time
+  available. Evidence submission (`Match.evidenceUrl`,
+  `Dispute.evidenceUrls`) is URL-only for MVP — a participant pastes a
+  link to evidence hosted elsewhere (a screenshot host, Drive, imgur,
+  etc.) rather than uploading through Verdikt directly. Real file
+  upload with signed/expiring URLs and content-hash integrity checks
+  (this section's original intent) is roadmap, gated on choosing a
+  storage provider — see Section 1.5.
 
 ## 4.6 Input Validation & Sanitization for On-Chain Interactions
 
