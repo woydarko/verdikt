@@ -19,6 +19,7 @@
     "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@fastify/cors": "^11.3.0",
     "@fastify/rate-limit": "^10.2.1",
     "@prisma/client": "^6.1.0",
     "@stellar/stellar-sdk": "^16.0.1",

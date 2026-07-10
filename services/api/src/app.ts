@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import { createSorobanServer, loadStellarConfig } from "./stellar/config.js";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -29,6 +30,15 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   const server = createSorobanServer(stellarConfig);
 
   const app = Fastify({ logger: true });
+
+  // CORS_ORIGIN was already read from .env.example but never actually wired
+  // to a plugin — found live: the frontend's every request was silently
+  // blocked by the browser (no Access-Control-Allow-Origin header at all),
+  // curl worked fine since curl doesn't enforce CORS, which is why this had
+  // gone unnoticed until an actual browser client existed (VK-25).
+  await app.register(cors, {
+    origin: process.env.CORS_ORIGIN ?? "http://localhost:5173",
+  });
 
   await app.register(rateLimit, {
     global: false,
