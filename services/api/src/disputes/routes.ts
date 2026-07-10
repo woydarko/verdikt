@@ -6,7 +6,13 @@ import type { AuthConfig } from "../auth/config.js";
 import { requireAuth } from "../auth/middleware.js";
 import type { StellarConfig } from "../stellar/config.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../tournaments/errors.js";
-import { DisputeValidationError, evaluateDispute, fileDispute, getDisputeById } from "./service.js";
+import {
+  DisputeValidationError,
+  evaluateDispute,
+  fileDispute,
+  getDisputeById,
+  resolveDispute,
+} from "./service.js";
 import type { AiConfig } from "./aiConfig.js";
 
 export interface DisputesRouteDeps {
@@ -44,6 +50,14 @@ const disputeBodySchema = {
   properties: {
     reason: { type: "string", minLength: 1 },
     evidenceUrls: { type: "array", items: { type: "string" }, minItems: 1 },
+  },
+};
+
+const resolveBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    winnerId: { type: "string" },
   },
 };
 
@@ -121,7 +135,37 @@ export function registerDisputesRoutes(app: FastifyInstance, deps: DisputesRoute
         return reply.code(403).send({ error: { code: "FORBIDDEN", message: "admin role required" } });
       }
       try {
-        const dispute = await evaluateDispute(prisma, aiConfig.anthropicApiKey, req.params.id);
+        const dispute = await evaluateDispute(
+          prisma,
+          aiConfig.anthropicApiKey,
+          aiConfig.confidenceThreshold,
+          req.params.id,
+        );
+        return { data: serializeDispute(dispute) };
+      } catch (err) {
+        if (sendKnownError(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { winnerId?: string } }>(
+    "/disputes/:id/resolve",
+    { schema: { body: resolveBodySchema }, preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      // Same fund-safety gate as /evaluate: this is the only path that turns
+      // a verdict into a match/escrow state change, so it must always be an
+      // explicit admin-authorized call, never something the AI's own output
+      // can trigger on its own.
+      if (req.user.role !== "admin") {
+        return reply.code(403).send({ error: { code: "FORBIDDEN", message: "admin role required" } });
+      }
+      try {
+        const dispute = await resolveDispute(
+          { prisma, server, stellarConfig, adminKeypair },
+          { disputeId: req.params.id, callerId: req.user.sub, winnerId: req.body.winnerId },
+        );
         return { data: serializeDispute(dispute) };
       } catch (err) {
         if (sendKnownError(reply, err)) return;
