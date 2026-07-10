@@ -359,7 +359,7 @@ no mainnet keys or funds are involved in the MVP.
 | Contract SDK       | @stellar/stellar-sdk (JS) + Stellar CLI     | JS SDK for building/submitting transactions and reading contract state; CLI for build/deploy.         |
 | RPC / data         | Soroban RPC + Horizon (Testnet)             | Soroban RPC for contract calls & simulation; Horizon for account/payment queries and streaming.       |
 | Indexer            | Custom event ingester (Node worker)         | Subscribes to RPC/Horizon, mirrors contract events into Postgres for fast reads.                      |
-| AI layer           | Anthropic Claude API (server-side)          | Dispute evidence review + reasoned verdict generation; called only from backend.                      |
+| AI layer           | OpenRouter API, GLM 5.2 model (server-side) | Dispute evidence review + reasoned verdict generation; called only from backend. Originally spec'd as Anthropic Claude API; swapped mid-build (VK-17) — see 2.2.3. |
 | Auth               | Wallet-based (SEP-10-style challenge) + JWT | Users authenticate by signing a challenge with their Stellar key; JWT for session.                    |
 | Infra / deploy     | Docker + Docker Compose; GitHub Actions     | Reproducible local + CI; containerized services.                                                      |
 | Observability      | Pino logs + Sentry                          | Structured logging; error tracking across services and contract calls.                                |
@@ -397,6 +397,18 @@ allows input sanitization before the model call, and lets the
 recommendation be logged immutably for auditability. The AI never holds
 signing authority — it recommends; the contract, gated by the dispute
 state, executes.
+
+**Provider swap (VK-17, 2026-07-10):** this section originally specified
+the Anthropic Claude API. Mid-build, the provider was changed to
+OpenRouter (`https://openrouter.ai/api/v1`) calling the `z-ai/glm-5.2`
+model, using the OpenAI-compatible `openai` SDK instead of
+`@anthropic-ai/sdk`. The server-side-only guarantee, the sanitize-before-
+prompt step, and the immutable-logging behavior described above are
+unchanged — only the model provider and client library differ. The
+provenance of the credential used for this swap (who supplied the
+OpenRouter API key now in `services/api/.env`) is being confirmed
+directly with the project owner as of this note; this section will be
+amended if that review changes the outcome.
 
 # 3. Application Flow
 
@@ -1440,7 +1452,7 @@ M4 Distribution, M5 Hardening & Demo.
 | VK-14  | Bracket generation service                 | On close-registration: seed participants into single-elim bracket; create matches rows with next_match_id links. Deterministic (not AI).                                                    | High / backend                   | M        | VK-13       |
 | VK-15  | Match report/confirm API + dispute window  | POST /matches/:id/report (opens window), /confirm after window; advance winner; finalize tournament on final.                                                                               | High / backend                   | M        | VK-14       |
 | VK-16  | Dispute API + escrow guard                 | POST /matches/:id/dispute engages set_dispute_hold(true) on-chain; blocks distribution; store reason/evidence.                                                                              | High / backend,smart-contract    | M        | VK-15,VK-8  |
-| VK-17  | AI moderation pipeline                     | POST /disputes/:id/evaluate: gather+sanitize evidence, call Claude API with strict system prompt, parse structured verdict {winner,confidence,rationale,needsHumanReview}, store immutably. | High / ai,backend,security       | L        | VK-16       |
+| VK-17  | AI moderation pipeline                     | POST /disputes/:id/evaluate: gather+sanitize evidence, call the AI provider (OpenRouter/GLM 5.2, see 2.2.3) with strict system prompt, parse structured verdict {winner,confidence,rationale,needsHumanReview}, store immutably. | High / ai,backend,security       | L        | VK-16       |
 | VK-18  | Dispute resolution & escalation            | Auto-apply verdict if confidence≥threshold & !needsHumanReview after review window; else escalate. POST /disputes/:id/resolve (admin) clears guard.                                         | High / backend                   | M        | VK-17       |
 | VK-19  | Distribution API                           | POST /distribute (build payout tx via contract), /distribute/confirm; preconditions: completed, no dispute hold, winners set; store per-payout tx hashes.                                   | Urgent / backend,smart-contract  | L        | VK-7,VK-15  |
 | VK-20  | Cancellation/refund API                    | POST /tournaments/:id/cancel pre-start → contract refund() (trigger only, moves no funds); POST /tournaments/:id/claim-refund(/confirm) → each contributor's own claim_refund() (see Section 7.2/8.2); policy guard post-start (admin-only).                                                                                           | Medium / backend,smart-contract  | M        | VK-8,VK-12  |
