@@ -48,6 +48,18 @@ interface MatchData {
   reportedWinnerId: string | null;
   confirmedWinnerId: string | null;
 }
+interface PayoutPreviewLine {
+  rank: number;
+  winnerPublicKey: string;
+  splitPct: number;
+  gross: string;
+}
+interface PayoutPreview {
+  pot: string;
+  platformFeeBps: number;
+  platformFee: string;
+  lines: PayoutPreviewLine[];
+}
 interface DisputeData {
   id: string;
   matchId: string;
@@ -82,7 +94,9 @@ export function TournamentDetailPage() {
   const [actionStep, setActionStep] = useState<
     | { kind: "idle" }
     | { kind: "busy"; label: string }
-    | { kind: "review"; action: "join" | "distribute"; unsignedXDR: string; label: string }
+    | { kind: "review"; action: "join"; unsignedXDR: string; label: string }
+    | { kind: "review"; action: "distribute"; unsignedXDR: string; label: string; preview: PayoutPreview }
+    | { kind: "success"; action: "distribute"; txHash: string; preview: PayoutPreview }
   >({ kind: "idle" });
   const [resolveOverrides, setResolveOverrides] = useState<Record<string, string>>({});
   const [resolvingId, setResolvingId] = useState<string | null>(null);
@@ -169,20 +183,24 @@ export function TournamentDetailPage() {
   async function handleSignReview() {
     if (actionStep.kind !== "review" || !user) return;
     setActionError(null);
-    const { action, unsignedXDR } = actionStep;
+    const step = actionStep;
     setActionStep({ kind: "busy", label: "Waiting for signature…" });
     try {
-      const { signedTxXdr } = await walletKit.signTransaction(unsignedXDR, {
+      const { signedTxXdr } = await walletKit.signTransaction(step.unsignedXDR, {
         networkPassphrase: NETWORK_PASSPHRASE,
         address: user.pubkey,
       });
       const tx = TransactionBuilder.fromXDR(signedTxXdr, NETWORK_PASSPHRASE) as Transaction;
-      const path = action === "join" ? `/tournaments/${id}/join/confirm` : `/tournaments/${id}/distribute/confirm`;
-      await apiFetch(path, {
+      const path = step.action === "join" ? `/tournaments/${id}/join/confirm` : `/tournaments/${id}/distribute/confirm`;
+      const result = await apiFetch<{ txHash: string }>(path, {
         method: "POST",
         body: { signedXDR: tx.toXDR(), idempotencyKey: crypto.randomUUID() },
       });
-      setActionStep({ kind: "idle" });
+      if (step.action === "distribute") {
+        setActionStep({ kind: "success", action: "distribute", txHash: result.txHash, preview: step.preview });
+      } else {
+        setActionStep({ kind: "idle" });
+      }
       invalidateAll();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Signing failed.");
@@ -220,14 +238,16 @@ export function TournamentDetailPage() {
     setActionError(null);
     setActionStep({ kind: "busy", label: "Preparing payout…" });
     try {
-      const result = await apiFetch<{ unsignedXDR: string }>(`/tournaments/${id}/distribute`, {
-        method: "POST",
-      });
+      const result = await apiFetch<{
+        unsignedXDR: string;
+        summary: { preview: PayoutPreview };
+      }>(`/tournaments/${id}/distribute`, { method: "POST" });
       setActionStep({
         kind: "review",
         action: "distribute",
         unsignedXDR: result.unsignedXDR,
         label: "Distribute prize pool to winners",
+        preview: result.summary.preview,
       });
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : "Failed to prepare payout.");
@@ -289,8 +309,50 @@ export function TournamentDetailPage() {
       {actionStep.kind === "review" ? (
         <div className="mb-6 rounded-md border border-verdikt-navy-700 bg-verdikt-navy-900 p-4">
           <p className="mb-3 text-sm text-verdikt-ink-200">{actionStep.label}. No other funds move.</p>
+          {actionStep.action === "distribute" && (
+            <table className="mb-4 w-full text-sm">
+              <thead>
+                <tr className="border-b border-verdikt-navy-700 text-left text-verdikt-ink-200">
+                  <th className="py-1 pr-4">Rank</th>
+                  <th className="py-1 pr-4">Winner</th>
+                  <th className="py-1 pr-4">Split</th>
+                  <th className="py-1">Gross</th>
+                </tr>
+              </thead>
+              <tbody>
+                {actionStep.preview.lines.map((line) => (
+                  <tr key={line.rank} className="border-b border-verdikt-navy-800">
+                    <td className="py-1 pr-4">#{line.rank}</td>
+                    <td className="py-1 pr-4">{shortPubkey(line.winnerPublicKey)}</td>
+                    <td className="py-1 pr-4">{line.splitPct}%</td>
+                    <td className="py-1">{line.gross} XLM</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={3} className="pt-2 text-verdikt-ink-200">
+                    Platform fee ({actionStep.preview.platformFeeBps / 100}%)
+                  </td>
+                  <td className="pt-2">{actionStep.preview.platformFee} XLM</td>
+                </tr>
+              </tfoot>
+            </table>
+          )}
           {actionError && <p className="mb-3 text-sm text-verdikt-red-400">{actionError}</p>}
           <Button onClick={handleSignReview}>Sign in Wallet</Button>
+        </div>
+      ) : actionStep.kind === "success" ? (
+        <div className="mb-6 rounded-md border border-verdikt-green-500 bg-verdikt-navy-900 p-4">
+          <p className="mb-2 text-sm text-verdikt-green-500">Prize pool distributed.</p>
+          <a
+            href={`https://stellar.expert/explorer/testnet/tx/${actionStep.txHash}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs text-verdikt-gold-400 underline underline-offset-4"
+          >
+            View transaction on Stellar Expert
+          </a>
         </div>
       ) : (
         <div className="mb-6 flex flex-wrap items-center gap-3">
