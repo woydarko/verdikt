@@ -12,8 +12,37 @@
   --color-verdikt-gold-300: #e8d38a;
   --color-verdikt-ink-50: #f7f8fa;
   --color-verdikt-ink-200: #dfe3ea;
+  --color-verdikt-ink-400: #8b93a7;
+  --color-verdikt-red-500: #dc4c4c;
+  --color-verdikt-red-400: #e57373;
+  --color-verdikt-green-500: #3fae6a;
+  --color-verdikt-amber-500: #d9a441;
 
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  /* shadcn/ui semantic aliases mapped onto the palette above, so every
+     generated component (dialog, card, input, ...) is on-brand by default
+     instead of needing per-usage className overrides. */
+  --color-background: var(--color-verdikt-navy-950);
+  --color-foreground: var(--color-verdikt-ink-50);
+  --color-card: var(--color-verdikt-navy-900);
+  --color-card-foreground: var(--color-verdikt-ink-50);
+  --color-popover: var(--color-verdikt-navy-900);
+  --color-popover-foreground: var(--color-verdikt-ink-50);
+  --color-primary: var(--color-verdikt-gold-500);
+  --color-primary-foreground: var(--color-verdikt-navy-950);
+  --color-secondary: var(--color-verdikt-navy-800);
+  --color-secondary-foreground: var(--color-verdikt-ink-50);
+  --color-muted: var(--color-verdikt-navy-800);
+  --color-muted-foreground: var(--color-verdikt-ink-200);
+  --color-accent: var(--color-verdikt-navy-700);
+  --color-accent-foreground: var(--color-verdikt-ink-50);
+  --color-destructive: var(--color-verdikt-red-500);
+  --color-destructive-foreground: var(--color-verdikt-ink-50);
+  --color-border: var(--color-verdikt-navy-700);
+  --color-input: var(--color-verdikt-navy-700);
+  --color-ring: var(--color-verdikt-gold-500);
+  --radius: 0.625rem;
 }
 
 @layer base {

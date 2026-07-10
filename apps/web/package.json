@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@creit.tech/stellar-wallets-kit": "^1.7.5",
+    "@radix-ui/react-dialog": "^1.1.19",
     "@tanstack/react-query": "^5.62.0",
     "@verdikt/shared": "workspace:*",
     "class-variance-authority": "^0.7.1",
