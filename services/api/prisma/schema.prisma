@@ -177,7 +177,7 @@ model Match {
 model Dispute {
   id                    String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   matchId               String        @map("match_id") @db.Uuid
-  match                 Match         @relation(fields: [matchId], references: [id])
+  match                 Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
   filedBy               String        @map("filed_by") @db.Uuid
   filedByUser           User          @relation("FiledDisputes", fields: [filedBy], references: [id])
   reason                String
