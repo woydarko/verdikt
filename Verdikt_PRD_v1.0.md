@@ -324,10 +324,12 @@ MVP, and everything else is roadmap:
 
 **Out of scope (roadmap):** automated cheat detection, game-API result
 ingestion, multiple bracket formats (double-elim, round-robin, Swiss),
-mainnet + fiat cash-out/anchors, native mobile apps, full KYC, and a
+mainnet + fiat cash-out/anchors, native mobile apps, full KYC, a
 non-admin-dependent timeout/escalation mechanism for an escrow stuck in
 DisputeHold (accepted residual risk for MVP/Testnet — see Section 4.1.1
-and 4.8). These are named in the roadmap section, not built for MVP.
+and 4.8), and a slot-reservation fix for the ENTRY_FEE join-capacity race
+at confirm time (accepted residual risk for MVP/Testnet — see Section
+3.3). These are named in the roadmap section, not built for MVP.
 
 # 2. Tech Stack
 
@@ -470,6 +472,19 @@ live "Pot verified on-chain" badge with the contract address.
 - Backend inserts a participants row (status = REGISTERED). When
   capacity is reached or the organizer closes registration, status →
   IN_PROGRESS and the bracket is generated.
+
+**Known accepted residual risk (MVP/Testnet):** for ENTRY_FEE
+tournaments, the join-capacity check runs when the unsigned payment tx
+is issued but is not re-checked when the signed tx is confirmed — by
+that point the player's fee has already moved on-chain into the pot
+(over-funding is allowed by design; see Section 8.1), so rejecting
+registration at confirm time would strand a paid entry fee with no
+registered slot and no refund path. A rare race between two players'
+join/confirm calls near the last open slot can therefore register one
+participant over `max_participants`; money safety is unaffected, only
+bracket size. Accepted for MVP because demo/test traffic doesn't
+realistically hit this window; a proper fix (e.g. a reservation/hold on
+the last slot) is roadmap, not MVP — see Section 1.5.
 
 ## 3.4 Bracket Generation & Match Progression
 
