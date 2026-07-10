@@ -11,6 +11,7 @@ import {
   evaluateDispute,
   fileDispute,
   getDisputeById,
+  getDisputesByTournament,
   resolveDispute,
 } from "./service.js";
 import type { AiConfig } from "./aiConfig.js";
@@ -186,6 +187,16 @@ export function registerDisputesRoutes(app: FastifyInstance, deps: DisputesRoute
         return;
       }
       return { data: serializeDispute(dispute) };
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/tournaments/:id/disputes",
+    { preHandler: auth },
+    async (req, reply) => {
+      if (!req.user) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "" } });
+      const disputes = await getDisputesByTournament(prisma, req.params.id);
+      return { data: disputes.map(serializeDispute) };
     },
   );
 }

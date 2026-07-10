@@ -117,6 +117,20 @@ export async function getDisputeById(prisma: PrismaClient, disputeId: string) {
 }
 
 /**
+ * VK-28's Disputes tab needs a per-tournament list — disputes only ever
+ * had a fetch-by-own-id lookup (getDisputeById), no way to list them
+ * scoped to a tournament. Matches already carry tournamentId, so this
+ * joins through match rather than needing a denormalized column on
+ * Dispute itself.
+ */
+export async function getDisputesByTournament(prisma: PrismaClient, tournamentId: string) {
+  return prisma.dispute.findMany({
+    where: { match: { tournamentId } },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+/**
  * PRD 12.2/VK-18: "auto-apply if confidence>=threshold && !needsHumanReview,
  * else escalate" is a pure data classification, not a fund-moving action —
  * it only decides which of two admin-authorized paths a dispute takes in
