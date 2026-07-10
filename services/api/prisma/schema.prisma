@@ -241,6 +241,20 @@ model RefundClaim {
   @@map("refund_claims")
 }
 
+/// PRD 4.8/5.12 (VK-33): singleton row backing the admin "pause
+/// distributions" switch. Enforced in tournaments/distribution.ts's
+/// buildDistribution() — a paused platform blocks new distribute() calls
+/// but does not affect already-locked escrow state (funds remain locked,
+/// not lost, per PRD 4.8's "Contain" step).
+model PlatformSettings {
+  id                   Int      @id @default(1)
+  distributionsPaused  Boolean  @default(false) @map("distributions_paused")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  updatedBy            String?  @map("updated_by") @db.Uuid
+
+  @@map("platform_settings")
+}
+
 model AuditLog {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   actorId    String?  @map("actor_id") @db.Uuid

@@ -51,7 +51,14 @@ function mkTournament(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function mkPrisma(params: { tournament?: unknown; finalMatch?: unknown; disputedMatch?: unknown } = {}) {
+function mkPrisma(
+  params: {
+    tournament?: unknown;
+    finalMatch?: unknown;
+    disputedMatch?: unknown;
+    platformSettings?: unknown;
+  } = {},
+) {
   return {
     tournament: {
       findUnique: vi.fn(async () => ("tournament" in params ? params.tournament : mkTournament())),
@@ -63,6 +70,11 @@ function mkPrisma(params: { tournament?: unknown; finalMatch?: unknown; disputed
         }
         return "finalMatch" in params ? params.finalMatch : mkFinalMatch();
       }),
+    },
+    platformSettings: {
+      findUnique: vi.fn(async () =>
+        "platformSettings" in params ? params.platformSettings : { distributionsPaused: false },
+      ),
     },
   };
 }
@@ -85,6 +97,29 @@ describe("buildDistribution", () => {
     signAndSubmit.mockClear();
     readEscrowState.mockResolvedValue("Locked");
     readPot.mockResolvedValue(1010000000n);
+  });
+
+  it("rejects distribution while the admin pause switch is on (VK-33)", async () => {
+    const prisma = mkPrisma({ platformSettings: { distributionsPaused: true } });
+    await expect(
+      buildDistribution(deps(prisma), {
+        tournamentId: "tourn-1",
+        callerId: "organizer-1",
+        callerPubkey: "GORG0000000000000000000000000000000000000000000000000",
+      }),
+    ).rejects.toThrow(ConflictError);
+    expect(prisma.tournament.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("proceeds normally when the pause row doesn't exist yet (upsert default is unpaused)", async () => {
+    const prisma = mkPrisma({ platformSettings: null });
+    await expect(
+      buildDistribution(deps(prisma), {
+        tournamentId: "tourn-1",
+        callerId: "organizer-1",
+        callerPubkey: "GORG0000000000000000000000000000000000000000000000000",
+      }),
+    ).resolves.toBeDefined();
   });
 
   it("rejects a caller who isn't the tournament's organizer", async () => {

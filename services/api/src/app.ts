@@ -13,6 +13,7 @@ import { registerBracketsRoutes } from "./brackets/routes.js";
 import { registerMatchesRoutes } from "./matches/routes.js";
 import { registerDisputesRoutes } from "./disputes/routes.js";
 import { loadAiConfig } from "./disputes/aiConfig.js";
+import { registerAdminRoutes } from "./admin/routes.js";
 
 export interface AppDeps {
   redis?: Redis;
@@ -66,6 +67,7 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
       registerBracketsRoutes(instance, { prisma, server, stellarConfig, authConfig: config });
       registerMatchesRoutes(instance, { prisma, authConfig: config });
       registerDisputesRoutes(instance, { prisma, server, stellarConfig, authConfig: config, aiConfig });
+      registerAdminRoutes(instance, { prisma, authConfig: config });
     },
     { prefix: "/api/v1" },
   );

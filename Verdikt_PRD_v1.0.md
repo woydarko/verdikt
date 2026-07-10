@@ -330,9 +330,14 @@ DisputeHold (accepted residual risk for MVP/Testnet — see Section 4.1.1
 and 4.8), a slot-reservation fix for the ENTRY_FEE join-capacity race
 at confirm time (accepted residual risk for MVP/Testnet — see Section
 3.3), prize ranks beyond 2nd place (accepted limitation for MVP — see
-Section 3.6), and real object storage for evidence with signed/expiring
+Section 3.6), real object storage for evidence with signed/expiring
 URLs (accepted limitation for MVP — evidence is URL-only, see Section
-4.5). These are named in the roadmap section, not built for MVP.
+4.5), and the admin dashboard's anomaly/fraud flags list + platform
+metrics panel (accepted limitation for MVP — VK-23 anti-fraud was never
+built so there is no flag data source, and the metrics panel was
+deprioritized below the admin dashboard's two real-data features; see
+Section 5.12). These are named in the roadmap section, not built for
+MVP.
 
 # 2. Tech Stack
 
@@ -991,14 +996,24 @@ Organized, Joined; lists with status; empty/loading/error states.
 
 ## 5.12 Admin Dashboard (/admin)
 
-**Purpose:** Platform oversight: anomalies, escalations, controls.
+**Purpose:** Platform oversight: escalations, controls.
 
-**UI elements & states:** Anomaly/fraud flags list; escalated disputes
-queue; global "Pause distributions" switch; metrics (TVL, tournaments,
-payout success rate, AI override rate). Admin-role gated. Loading/error
-states.
+**UI elements & states:** Escalated disputes queue; global "Pause
+distributions" switch. Admin-role gated. Loading/error states.
 
-**Data displayed:** Flags; escalations; platform metrics; escrow states.
+**Data displayed:** Escalations; platform pause state.
+
+**Known scope cut (MVP, VK-33, 2026-07-10):** the anomaly/fraud flags
+list and the metrics panel (TVL, tournaments, payout success rate, AI
+override rate) originally spec'd above were cut for MVP. The flags list
+has no real data behind it — VK-23 (anti-fraud) was explicitly deferred
+and never built, so there is no velocity-check, collusion-signal, or
+any other flag data anywhere in the schema; shipping the UI would mean
+either a permanently-empty panel or scope-creeping into VK-23's actual
+detection logic this close to the deadline. The metrics panel was
+deprioritized below the two real-data features (escalation queue,
+pause switch) by explicit project-owner call. Both are roadmap items —
+see Section 1.5.
 
 **Navigation:** Escalation → Match/Dispute review; flag → detail.
 

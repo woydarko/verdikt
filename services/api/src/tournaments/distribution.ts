@@ -148,6 +148,15 @@ export async function buildDistribution(
 ): Promise<BuildDistributionResult> {
   const { prisma, server, stellarConfig, platformConfig, adminKeypair } = deps;
 
+  // PRD 4.8/5.12 (VK-33): the admin dashboard's global "pause distributions"
+  // switch. Checked here (not just in the UI) so it's actually enforced —
+  // an already-locked escrow stays locked (funds remain locked, not lost)
+  // rather than losing its distribution rights while paused.
+  const platformSettings = await prisma.platformSettings.findUnique({ where: { id: 1 } });
+  if (platformSettings?.distributionsPaused) {
+    throw new ConflictError("distributions are currently paused platform-wide by an admin");
+  }
+
   const tournament = await prisma.tournament.findUnique({ where: { id: params.tournamentId } });
   if (!tournament) throw new NotFoundError(`tournament not found: ${params.tournamentId}`);
   if (tournament.organizerId !== params.callerId) {
