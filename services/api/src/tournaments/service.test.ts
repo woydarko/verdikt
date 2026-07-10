@@ -59,7 +59,7 @@ const baseInput = {
   maxParticipants: 8,
   prizeModel: "organizer_funded" as const,
   asset: "XLM",
-  prizeSplits: [70, 20, 10],
+  prizeSplits: [70, 30],
   startTime: new Date(Date.now() + 3600_000).toISOString(),
   committedAmount: "100",
 };
@@ -77,7 +77,13 @@ describe("createTournament — validation", () => {
 
   it("rejects prizeSplits that don't sum to 100", async () => {
     await expect(
-      createTournament(mkDeps(), { ...baseInput, prizeSplits: [70, 20, 5] }),
+      createTournament(mkDeps(), { ...baseInput, prizeSplits: [70, 20] }),
+    ).rejects.toThrow(TournamentValidationError);
+  });
+
+  it("rejects prizeSplits with more than 2 ranks (MVP limitation: no 3rd-place playoff, see PRD 3.6)", async () => {
+    await expect(
+      createTournament(mkDeps(), { ...baseInput, prizeSplits: [70, 20, 10] }),
     ).rejects.toThrow(TournamentValidationError);
   });
 

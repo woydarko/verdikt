@@ -74,6 +74,18 @@ function validate(input: CreateTournamentInput): { assetCode: SupportedAssetCode
   if (input.prizeSplits.length === 0 || input.prizeSplits.some((s) => s <= 0) || splitSum !== 100) {
     throw new TournamentValidationError("prizeSplits must be positive integers summing to 100", "INVALID_PRIZE_SPLITS");
   }
+  // MVP limitation (post-VK-18, see PRD 3.6): a single-elim bracket without a
+  // 3rd-place playoff only ever produces a determinate rank 1 (final winner)
+  // and rank 2 (final loser) — anything beyond that would require inventing
+  // an undocumented tie-break rule to decide who gets paid, which is a
+  // fund-safety question, not a UX one. Rejected here rather than left to
+  // fail later at distribution time.
+  if (input.prizeSplits.length > 2) {
+    throw new TournamentValidationError(
+      "prizeSplits supports at most 2 ranks for MVP (1st/2nd) — a single-elim bracket has no determinate rank beyond the final's winner and loser",
+      "TOO_MANY_PRIZE_RANKS",
+    );
+  }
 
   if (!isSupportedAssetCode(input.asset)) {
     throw new TournamentValidationError(`unsupported asset: ${input.asset}`, "UNSUPPORTED_ASSET");

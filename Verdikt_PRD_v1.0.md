@@ -327,9 +327,10 @@ ingestion, multiple bracket formats (double-elim, round-robin, Swiss),
 mainnet + fiat cash-out/anchors, native mobile apps, full KYC, a
 non-admin-dependent timeout/escalation mechanism for an escrow stuck in
 DisputeHold (accepted residual risk for MVP/Testnet — see Section 4.1.1
-and 4.8), and a slot-reservation fix for the ENTRY_FEE join-capacity race
+and 4.8), a slot-reservation fix for the ENTRY_FEE join-capacity race
 at confirm time (accepted residual risk for MVP/Testnet — see Section
-3.3). These are named in the roadmap section, not built for MVP.
+3.3), and prize ranks beyond 2nd place (accepted limitation for MVP —
+see Section 3.6). These are named in the roadmap section, not built for MVP.
 
 # 2. Tech Stack
 
@@ -551,6 +552,20 @@ model.
 
 This is the demo climax: prizes leave escrow and land in winners'
 wallets with on-chain proof.
+
+**Known accepted limitation (MVP):** `prizeSplits` is capped at 2 ranks
+(1st = the final match's winner, 2nd = the final match's loser/runner-up).
+A single-elimination bracket without a dedicated 3rd-place playoff match
+has no deterministic way to rank participants eliminated in earlier
+rounds relative to one another (e.g., both semifinal losers are, by
+bracket structure alone, tied) — assigning them a rank without either
+inventing an undocumented tie-break rule or adding a real 3rd-place match
+would risk paying the wrong wallet, which this project treats as a
+fund-safety question rather than a UX detail. VK-12's create-tournament
+validation rejects `prizeSplits.length > 2`; VK-19's distribution logic
+only ever needs to handle rank 1 and rank 2. Support for 3rd place and
+beyond is roadmap — see Section 1.5 — gated on adding either a 3rd-place
+match to bracket generation (Section 3.4) or a defined tie-break rule.
 
 ## 3.7 Cancellation / Refund (pre-start)
 

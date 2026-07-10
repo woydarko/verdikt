@@ -79,7 +79,7 @@ describe("tournaments API (live Testnet + real Postgres + real Redis)", () => {
         maxParticipants: 8,
         prizeModel: "organizer_funded",
         asset: "XLM",
-        prizeSplits: [70, 20, 10],
+        prizeSplits: [70, 30],
         startTime: new Date(Date.now() + 3600_000).toISOString(),
         committedAmount: "50",
       },
