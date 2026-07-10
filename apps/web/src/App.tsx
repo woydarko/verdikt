@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link, Route, Routes } from "react-router-dom";
 import { Gavel } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { apiFetch, ApiError } from "@/lib/apiClient";
 import { walletKit } from "@/lib/wallet";
 import { useAuthStore } from "@/stores/authStore";
 import { useWalletStore } from "@/stores/walletStore";
+import { useUiStore } from "@/stores/uiStore";
 import { LandingPage } from "@/routes/LandingPage";
 import { CreateTournamentPage } from "@/routes/CreateTournamentPage";
 import { TournamentDetailPage } from "@/routes/TournamentDetailPage";
@@ -19,6 +20,19 @@ interface RefreshResponse {
   refreshToken: string;
   expiresIn: number;
 }
+
+// Module-level, not component state: this bootstrap is conceptually
+// "run once when the app boots," not tied to a component instance's
+// render lifecycle. React StrictMode's dev-only mount->cleanup->mount
+// double-invoke was firing two real /auth/refresh requests with the same
+// (single-use, rotating) refresh token — confirmed live: the second
+// call's 401 wiped out the session the first call had just successfully
+// restored, even with a same-tick `cancelled` flag guard (the flag only
+// stops the component from *acting* on a stale response, it doesn't
+// stop the redundant network call from being sent at all). A guard that
+// outlives the component's own mount/unmount churn is what's actually
+// needed here.
+let sessionBootstrapAttempted = false;
 
 /**
  * On load, a persisted refresh token (see authStore's partialize) restores
@@ -33,32 +47,29 @@ function useSessionBootstrap() {
 
   useEffect(() => {
     if (!refreshToken || !user) return;
-    let cancelled = false;
+    if (sessionBootstrapAttempted) return;
+    sessionBootstrapAttempted = true;
+
     apiFetch<RefreshResponse>("/auth/refresh", {
       method: "POST",
       auth: false,
       body: { refreshToken },
     })
-      .then((result) => {
-        if (!cancelled) setSession({ ...result, user });
-      })
+      .then((result) => setSession({ ...result, user }))
       .catch((err) => {
-        if (cancelled) return;
         if (err instanceof ApiError) clearSession();
       });
-    return () => {
-      cancelled = true;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
 
-function Header({ onConnectClick }: { onConnectClick: () => void }) {
+function Header() {
   // authStore.user is the source of truth for "is there a verified session" —
   // walletStore additionally tracks the in-progress connect flow itself (see useAuth).
   const user = useAuthStore((s) => s.user);
   const clearSession = useAuthStore((s) => s.clearSession);
   const disconnectWallet = useWalletStore((s) => s.disconnect);
+  const openConnectModal = useUiStore((s) => s.openConnectModal);
 
   async function handleClick() {
     if (user) {
@@ -67,7 +78,7 @@ function Header({ onConnectClick }: { onConnectClick: () => void }) {
       clearSession();
       return;
     }
-    onConnectClick();
+    openConnectModal();
   }
 
   return (
@@ -90,13 +101,14 @@ function Header({ onConnectClick }: { onConnectClick: () => void }) {
 }
 
 export function App() {
-  const [connectOpen, setConnectOpen] = useState(false);
+  const connectModalOpen = useUiStore((s) => s.connectModalOpen);
+  const setConnectModalOpen = useUiStore((s) => s.setConnectModalOpen);
   useSessionBootstrap();
 
   return (
     <div className="min-h-screen">
-      <Header onConnectClick={() => setConnectOpen(true)} />
-      <ConnectWalletModal open={connectOpen} onOpenChange={setConnectOpen} />
+      <Header />
+      <ConnectWalletModal open={connectModalOpen} onOpenChange={setConnectModalOpen} />
       <main>
         <Routes>
           <Route path="/" element={<LandingPage />} />
